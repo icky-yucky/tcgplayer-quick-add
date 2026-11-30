@@ -152,7 +152,7 @@
   function rankPool(pool, query, limit) {
     const q = String(query || '').trim().toLowerCase();
     if (!q) return pool.slice(0, limit);
-    const toks = q.split(/\s+/).map((t) => ({ raw: t, z: stripZeros(t) }));
+    const toks = q.split(/\s+/).map((t) => t.replace(/^#/, '')).filter(Boolean).map((t) => ({ raw: t, z: stripZeros(t) }));
     const scored = [];
     for (const p of pool) {
       const name = p.n.toLowerCase();

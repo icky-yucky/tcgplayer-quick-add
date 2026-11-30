@@ -587,6 +587,31 @@ button.op.old:hover{filter:brightness(1.12)}
         t.blur();
       }
     });
+    // Wheel on a cell you've clicked into: up = more, down = less (qty 1, price 1¢, Shift 10¢). It saves a moment after you stop.
+    // Only the focused cell reacts, so scrolling the table with the mouse over a price can never edit it by accident.
+    let wAcc = 0, wReset, wSave;
+    rowsEl.addEventListener('wheel', (e) => {
+      const t = e.target;
+      if (!t.classList || !t.classList.contains('cell') || ctx.root.activeElement !== t) return;
+      e.preventDefault();
+      const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+      wAcc += dy;
+      clearTimeout(wReset); wReset = setTimeout(() => { wAcc = 0; }, 250);
+      const steps = Math.trunc(Math.abs(wAcc) / 100);
+      if (!steps) return;
+      const dir = wAcc < 0 ? 1 : -1;
+      wAcc = 0;
+      if (t.classList.contains('iv-qty')) {
+        t.value = String(Math.max(0, Math.min(99999, (parseInt(t.value, 10) || 0) + dir * steps)));
+      } else {
+        const step = e.shiftKey ? 0.1 : 0.01;
+        const cur = parseFloat(String(t.value).replace(/[$,]/g, '')) || 0.01;
+        t.value = Math.max(0.01, Math.round((cur + dir * steps * step) * 100) / 100).toFixed(2);
+      }
+      const rowEl = rowOf(t);
+      clearTimeout(wSave);
+      wSave = setTimeout(() => commit(rowEl, false), 700); // same checks as pressing Enter (odd prices still ask twice)
+    }, { passive: false });
     rowsEl.addEventListener('focusin', (e) => { if (e.target.select && e.target.classList.contains('cell')) e.target.select(); });
     rowsEl.addEventListener('scroll', () => {
       if (S.shown < S.view.length && rowsEl.scrollTop + rowsEl.clientHeight > rowsEl.scrollHeight - 300) { S.shown += CHUNK; patchRows(); }
@@ -606,6 +631,7 @@ button.op.old:hover{filter:brightness(1.12)}
       load, onShow, maybeSync, sync, render, S,
       subscribe: (f) => S.subs.push(f),
       productOld, isOld, ageDays, touch, markCurrent, settingsChanged,
+      hasStock: (pid) => { const it = S.items.get(pid); return !!it && it.rows.some((r) => r.qty > 0); },
     };
   }
 

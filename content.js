@@ -35,6 +35,7 @@
     priceMult: 100,
     minPrice: 0.01,
     shaveCent: false, // if the % leaves the price unchanged, take 1 cent off (never below 1 cent)
+    ownedFirst: true, // cards you already list come first in search results
     defaultCond: 'NM',
     view: 'grid', // grid | list
     tab: 'add', // add | inv | buy
@@ -129,7 +130,28 @@
     }
     return res;
   }
-  const refreshOwned = (ids) => fetchOwned(ids).then(paintAllOwn).catch(() => {});
+  const refreshOwned = (ids) => fetchOwned(ids).then(() => { paintAllOwn(); reorderOwned(); }).catch(() => {});
+
+  /* Cards you already list come first when you search (relevance order is kept inside each group). */
+  const isOwnedId = (id) => (owned.get(id) || 0) > 0 || !!(invRef && invRef.hasStock(id));
+  function applyOwnedFirst(list) {
+    if (!state.s.ownedFirst) return list;
+    const mine = [], rest = [];
+    for (const p of list) (isOwnedId(p.id) ? mine : rest).push(p);
+    return mine.length && rest.length ? mine.concat(rest) : list;
+  }
+  /** Ownership data arrives after the results do; re-sort once it's known, keeping the card you're on selected. */
+  function reorderOwned() {
+    if (!state.raw || !state.s.ownedFirst || !state.results.length) return;
+    if (state.pool && !state.q.trim()) return; // browsing a set by number keeps number order
+    const next = applyOwnedFirst(state.raw);
+    if (next.length === state.results.length && next.every((p, i) => p === state.results[i])) return;
+    const cur = state.results[state.active];
+    state.results = next;
+    state.active = Math.max(0, next.indexOf(cur));
+    renderResults();
+    prefetchActive();
+  }
 
   // "Tonight" = since the most recent 6 AM. What you added tonight (via this tool) is calm; what was already listed before is urgent.
   let tonight = { byProduct: new Map(), bySku: new Map() };
@@ -138,11 +160,16 @@
   // Red = a listing's price is outdated (set more than N days ago); green = you added it tonight.
   let invRef = null; // the inventory module, which keeps track of price ages
   const oldOf = (id) => (invRef ? invRef.productOld(id) : { n: 0, days: 0 });
-  const ownSig = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n + '/' + d.days + '/' + o.tn; };
+  const ownSig = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n + '/' + d.days + '/' + o.tn + '/' + o.total; };
   const ownClass = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n ? ' old' : o.tn ? ' tn' : ''; };
   const ownPills = (id) => {
     const o = ownInfo(id), d = oldOf(id);
-    return (d.n ? `<span class="op old">⏱ ${d.days}d old</span>` : '') + (o.tn ? `<span class="op tn">Tonight ×${o.tn}</span>` : '');
+    return (
+      (d.n ? `<span class="op old">⏱ ${d.days}d old</span>` : '') +
+      (o.tn ? `<span class="op tn">Tonight ×${o.tn}</span>` : '') +
+      // a quiet note for plain listed cards (no highlight), so it's clear why they sit at the top
+      (o.total && !d.n && !o.tn ? `<span class="ls">you list ×${o.total}</span>` : '')
+    );
   };
   function paintOwnEl(el) {
     const id = Number(el.dataset.pid);
@@ -203,6 +230,70 @@
       globalCtl.signal
     );
     return (j.Products || []).map(compact);
+  }
+
+  /* ---- card number entry across all sets: "63", "#63", "063/193", "sv02 63", "base 4", "paldea 63/193" ----
+   * The portal's own search only matches names, so numbers are looked up in the sets themselves: the set you name,
+   * or (for a bare number) the sets you've been using. */
+  const zkey = (s) => String(s || '').toLowerCase().replace(/^0+(?=\d)/, '');
+  function parseNumberQuery(raw) {
+    const q = String(raw || '').trim().replace(/^#\s*/, '');
+    const m = /^(?:(.+?)\s+)?#?([A-Za-z]{0,4}\d{1,3}[A-Za-z]{0,2})(?:\s*\/\s*([A-Za-z]{0,4}\d{1,3}))?$/.exec(q);
+    return m ? { words: (m[1] || '').trim(), num: m[2], total: m[3] || '' } : null;
+  }
+  function matchSets(words) {
+    const w = words.toLowerCase();
+    const toks = w.split(/\s+/).filter(Boolean);
+    const scored = [];
+    for (const s of state.sets) {
+      const n = s.name.toLowerCase();
+      if (!toks.every((t) => n.includes(t))) continue;
+      const bare = n.replace(/^[a-z0-9]+\s*[:\-]\s*/, ''); // "sv02: paldea evolved" -> "paldea evolved"
+      let sc = -n.length * 0.05;
+      if (n === w || bare === w) sc += 100;
+      if (n.startsWith(toks[0]) || bare.startsWith(toks[0])) sc += 30;
+      scored.push([sc, s]);
+    }
+    return scored.sort((a, b) => b[0] - a[0]).slice(0, 3).map((x) => x[1]);
+  }
+  function knownSets() {
+    const cat = state.s.cat, seen = new Set(), out = [];
+    const add = (s) => { if (s && !seen.has(s.id)) { seen.add(s.id); out.push(s); } };
+    (state.s.recents[cat] || []).forEach((r) => add({ id: r.id, name: r.name }));
+    for (const key of setCache.keys()) {
+      const [c, id] = key.split(':').map(Number);
+      if (c === cat) add(state.sets.find((s) => s.id === id) || { id, name: 'Set ' + id });
+    }
+    return out.slice(0, 8);
+  }
+  async function numberLookup(nq) {
+    const cat = state.s.cat;
+    await loadSets(cat);
+    const sets = nq.words ? matchSets(nq.words) : knownSets();
+    if (!sets.length) {
+      return { handled: !nq.words, results: [], hint: nq.words ? '' : 'Pick a set above, or type a set and number like “sv02 63” or “base 4”.' };
+    }
+    const pools = await Promise.all(sets.map((s) => loadSetProducts(cat, s.id).catch(() => [])));
+    const want = L.numKey(nq.num), den = zkey(nq.total);
+    const out = [];
+    for (const pool of pools) {
+      for (const c of pool) {
+        if (L.numKey(c.num) !== want) continue;
+        if (den && zkey(String(c.num || '').split('/')[1]) !== den) continue;
+        out.push(c);
+      }
+    }
+    const where = sets.map((s) => s.name).join(', ');
+    return { handled: true, results: out, hint: out.length ? '' : `No card #${nq.num}${nq.total ? '/' + nq.total : ''} in ${where}.` };
+  }
+  async function smartSearch(q) {
+    state.numHint = '';
+    const nq = parseNumberQuery(q);
+    if (nq) {
+      const r = await numberLookup(nq);
+      if (r.handled) { state.numHint = r.hint; return r.results; }
+    }
+    return globalSearch(q); // not a number: plain name search
   }
 
   function loadManage(id, { fresh = false, maxAge = 45000 } = {}) {
@@ -411,6 +502,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .quick{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .pill{border:1px solid var(--line);background:var(--panel2);border-radius:999px;padding:5px 11px;font-size:12.5px;color:var(--mute);cursor:pointer;transition:background-color .12s,border-color .12s,color .12s}
 .pill:hover{color:var(--text);border-color:rgba(255,255,255,.2)}
+.pill.on{color:var(--text);border-color:rgba(139,124,255,.75);background:rgba(139,124,255,.16)}
+.quick .cap{font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--dim);align-self:center;margin-right:2px;font-weight:700}
 .pill b{color:var(--text);font-weight:600}
 .warnline{margin-top:12px;color:var(--warn);font-size:13px;min-height:19px}
 .add{margin-top:14px;width:100%;border:0;border-radius:13px;padding:13px;font-weight:700;font-size:15px;color:#0b0c12;cursor:pointer;background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 10px 28px rgba(139,124,255,.32);transition:transform .12s,filter .12s}
@@ -476,6 +569,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .ownrow:empty{display:none}
 .op{font:800 10px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.4px;text-transform:uppercase;padding:4px 7px;border-radius:6px;white-space:nowrap}
 .op.old{background:#ff4d5e;color:#fff;box-shadow:0 0 12px rgba(255,77,94,.55)}
+.ls{font-size:11px;font-weight:700;color:var(--acc2);opacity:.85;letter-spacing:.2px}
 .op.tn{background:rgba(61,220,151,.18);color:#6ff0b6;box-shadow:inset 0 0 0 1px rgba(61,220,151,.45)}
 .banner{border-radius:12px;padding:11px 13px;margin:0 0 14px;display:flex;flex-direction:column;gap:3px}
 .banner b{font-size:14px}
@@ -528,7 +622,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     </header>
     <main>
       <section class="col searchcol">
-        <div class="searchbox"><input class="txt" id="q" placeholder="Name or number…" autocomplete="off" spellcheck="false">
+        <div class="searchbox"><input class="txt" id="q" placeholder="Name or number (63, 063/193, sv02 63)…" autocomplete="off" spellcheck="false">
           <div class="seg" id="viewseg" role="group" aria-label="View">
             <button type="button" data-view="grid" title="Grid (Alt+G)"><svg viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/></svg></button>
             <button type="button" data-view="list" title="List (Alt+G)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="2.4" rx="1.1"/><rect x="1.5" y="6.8" width="13" height="2.4" rx="1.1"/><rect x="1.5" y="11.1" width="13" height="2.4" rx="1.1"/></svg></button>
@@ -549,6 +643,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <h4>Pricing rules</h4>
       <div class="row">Start price from<select id="ps"><option value="market">Market price</option><option value="lowest">Lowest listing</option><option value="none">Blank</option></select></div>
       <div class="row">Percent of that<input id="pm" inputmode="numeric"></div>
+      <div class="row"><label for="of" style="cursor:pointer;flex:1">Cards I list come first in search</label><input id="of" type="checkbox" style="width:auto;accent-color:#8b7cff"></div>
       <div class="row">Never below $<input id="pmin" inputmode="decimal"></div>
       <div class="row" style="cursor:pointer" title="e.g. 98% of $0.19 is still $0.19, so this makes it $0.18. Never goes below $0.01. Only applies when the percent is under 100."><label for="sc" style="cursor:pointer;flex:1">If the % changes nothing, take 1¢ off</label><input id="sc" type="checkbox" style="width:auto;accent-color:#8b7cff"></div>
       <div class="row">"Tonight" starts at (hour)<input id="nh" inputmode="numeric"></div>
@@ -668,20 +763,22 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   function runSearch() {
     const q = state.q.trim();
     if (state.pool) {
-      state.results = L.rankPool(state.pool, q, q ? 300 : 5000);
+      state.raw = L.rankPool(state.pool, q, q ? 300 : 5000);
+      state.results = q ? applyOwnedFirst(state.raw) : state.raw; // browsing the whole set keeps number order
       state.active = 0;
       renderResults();
       prefetchActive();
       return;
     }
     clearTimeout(gTimer);
-    if (q.length < 2) { state.results = []; state.globalBusy = false; renderResults(); return; }
+    const isNum = !!parseNumberQuery(q);
+    if (q.length < (isNum ? 1 : 2)) { state.results = []; state.globalBusy = false; state.numHint = ''; renderResults(); return; }
     state.globalBusy = true; renderResults();
     gTimer = setTimeout(async () => {
       try {
-        const res = await globalSearch(q);
+        const res = await smartSearch(q);
         if (state.q.trim() !== q) return;
-        state.results = res; state.active = 0; state.searchErr = '';
+        state.raw = res; state.results = applyOwnedFirst(res); state.active = 0; state.searchErr = '';
         refreshOwned(res.map((p) => p.id));
       } catch (e) {
         if (e.name === 'AbortError') return;
@@ -690,7 +787,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       state.globalBusy = false;
       renderResults();
       prefetchActive();
-    }, 170);
+    }, isNum ? 80 : 170);
   }
 
   function renderResults() {
@@ -699,12 +796,12 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     io?.disconnect(); visibleIdx.clear();
     if (state.searchErr) { el.innerHTML = `<div class="err">${esc(state.searchErr)}</div>`; return; }
     if (state.loadingSet) { el.innerHTML = `<div class="empty"><div><b>Loading ${esc(state.s.setName)}…</b>One moment, then search is instant.</div></div>`; return; }
-    if (!state.pool && state.q.trim().length < 2) {
-      el.innerHTML = `<div class="empty"><div><b>Pick a set to go fastest</b>Choose a set above and the whole set loads once, so searching by name or number is instant. Or just type a name to search everything.</div></div>`;
+    if (!state.pool && state.q.trim().length < 2 && !parseNumberQuery(state.q)) {
+      el.innerHTML = `<div class="empty"><div><b>Pick a set to go fastest</b>Choose a set above and the whole set loads once, so searching by name or number is instant. Or type a name to search everything, or a set and number like “sv02 63” or “base 4”.</div></div>`;
       return;
     }
     if (state.globalBusy && !state.results.length) { el.innerHTML = '<div style="padding:10px">' + '<div class="sk" style="height:64px;margin:6px 0"></div>'.repeat(5) + '</div>'; return; }
-    if (!state.results.length) { el.innerHTML = `<div class="empty"><div><b>No matches</b>Try a different name or number.</div></div>`; return; }
+    if (!state.results.length) { el.innerHTML = `<div class="empty"><div><b>No matches</b>${esc(state.pool ? '' : state.numHint || '') || 'Try a different name or number.'}</div></div>`; return; }
     // Rows render in chunks; a keypress only touches two nodes. Works for both grid tiles and list rows.
     state.shown = Math.min(state.results.length, Math.max(CHUNK, state.active + 1));
     el.innerHTML = rowsHTML(0, state.shown);
@@ -868,7 +965,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   const finishes = () => [...new Set(state.sel.rows.map((r) => r.finish))];
 
   async function selectCard(p) {
-    const sel = { p, loading: true, qty: '1', price: '', priceDirty: false, outlierOK: false, rows: null, finish: null, cond: null, error: '', autoAdd: false, wantCond: null };
+    const sel = { p, loading: true, qty: '1', price: '', priceSrc: 'rule', outlierOK: false, rows: null, finish: null, cond: null, error: '', autoAdd: false, wantCond: null };
     state.sel = sel;
     renderEntry('qty'); // qty is usable immediately, even while prices are still loading
     try {
@@ -895,12 +992,24 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     }
   }
 
+  /**
+   * The price box follows the condition and finish you're on, using whatever it was set from:
+   * your pricing rule (default), or the Market / Lowest / Last sold bubble you clicked. Only a price you
+   * typed yourself stays put. (Each condition has its own numbers: e.g. Near Mint Reverse Holofoil's lowest
+   * can be 4 cents while Moderately Played's is 15 cents.)
+   */
+  function repriceForRow(s) {
+    const r = curRow();
+    if (!r || s.priceSrc === 'manual') return;
+    const v = { market: r.market, low: r.low, last: r.last }[s.priceSrc];
+    s.price = s.priceSrc !== 'rule' && v > 0 ? Number(v).toFixed(2) : L.defaultPrice(r, state.s);
+  }
   function setFinish(f) {
     const s = state.sel; if (!s || s.loading || s.error) return;
     s.finish = f;
     const conds = s.rows.filter((r) => r.finish === f).map((r) => r.cond);
     if (!conds.includes(s.cond)) s.cond = conds.includes(state.s.defaultCond) ? state.s.defaultCond : conds[0];
-    if (!s.priceDirty) s.price = L.defaultPrice(curRow(), state.s);
+    repriceForRow(s);
     s.outlierOK = false;
     renderEntry(focusedId());
   }
@@ -908,7 +1017,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const s = state.sel; if (!s || s.loading || s.error) return;
     if (!s.rows.some((r) => r.finish === s.finish && r.cond === c)) return;
     s.cond = c;
-    if (!s.priceDirty) s.price = L.defaultPrice(curRow(), state.s);
+    repriceForRow(s);
     s.outlierOK = false;
     renderEntry(focusedId());
   }
@@ -992,9 +1101,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
         <div class="fld" id="fp"><label for="price">Your price</label><div class="money"><span>$</span><input class="txt" id="price" inputmode="decimal" value="${esc(s.price)}" autocomplete="off" placeholder="0.00"></div></div>
       </div>
       <div class="quick">
-        <span class="pill" data-set="${row.market ?? ''}">Market <b>$${L.fmt(row.market)}</b></span>
-        <span class="pill" data-set="${row.low ?? ''}">Lowest <b>$${L.fmt(row.low)}</b>${row.lowShip ? ' +' + L.fmt(row.lowShip) + ' ship' : ''}</span>
-        <span class="pill" data-set="${row.last ?? ''}">Last sold <b>$${L.fmt(row.last)}</b></span>
+        <span class="cap" title="These three amounts are for the condition and finish selected above">${esc(row.cond || row.name)} · ${esc(row.finish)}</span>
+        <span class="pill${s.priceSrc === 'market' ? ' on' : ''}" data-src="market" data-set="${row.market ?? ''}">Market <b>$${L.fmt(row.market)}</b></span>
+        <span class="pill${s.priceSrc === 'low' ? ' on' : ''}" data-src="low" data-set="${row.low ?? ''}">Lowest <b>$${L.fmt(row.low)}</b>${row.lowShip ? ' +' + L.fmt(row.lowShip) + ' ship' : ''}</span>
+        <span class="pill${s.priceSrc === 'last' ? ' on' : ''}" data-src="last" data-set="${row.last ?? ''}">Last sold <b>$${L.fmt(row.last)}</b></span>
       </div>
       <div class="warnline" id="warn"></div>
       <button class="add" id="addbtn" type="button">Add to queue<kbd>Enter</kbd></button>
@@ -1145,13 +1255,14 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   $('gear').addEventListener('click', () => {
     const el = $('settings');
     el.hidden = !el.hidden;
-    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('nh').value = state.s.nightHour; $('sc').checked = !!state.s.shaveCent;
+    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('nh').value = state.s.nightHour; $('sc').checked = !!state.s.shaveCent; $('of').checked = !!state.s.ownedFirst;
     $('od').value = state.s.outdatedDays;
     const pad = (n) => String(n).padStart(2, '0');
     const bd = state.s.priceBaseline ? new Date(state.s.priceBaseline) : null;
     $('pb').value = bd ? `${bd.getFullYear()}-${pad(bd.getMonth() + 1)}-${pad(bd.getDate())}` : '';
   });
   $('sc').addEventListener('change', (e) => { state.s.shaveCent = e.target.checked; saveSettings(); });
+  $('of').addEventListener('change', (e) => { state.s.ownedFirst = e.target.checked; saveSettings(); runSearch(); });
   $('od').addEventListener('change', (e) => {
     const d = parseInt(e.target.value, 10);
     state.s.outdatedDays = d > 0 && d <= 3650 ? d : 30;
@@ -1227,14 +1338,37 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const s = state.sel; if (!s) return;
     if (e.target.id === 'qty') s.qty = e.target.value.replace(/[^\d]/g, '');
     if (e.target.id === 'qty') e.target.value = s.qty;
-    if (e.target.id === 'price') { s.price = e.target.value; s.priceDirty = true; s.outlierOK = false; warn(''); }
+    if (e.target.id === 'price') { s.price = e.target.value; s.priceSrc = 'manual'; s.outlierOK = false; warn(''); }
   });
+  // Hover the qty or price box and use the mouse wheel: up = more, down = less. Qty steps 1; price steps 1¢ (Shift: 10¢).
+  let wheelAcc = 0, wheelT;
+  entry.addEventListener('wheel', (e) => {
+    const t = e.target;
+    if (!t || t.disabled || (t.id !== 'qty' && t.id !== 'price') || !state.sel) return;
+    e.preventDefault(); // don't scroll the panel while you're adjusting a number
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 100 : e.deltaY;
+    wheelAcc += dy;
+    clearTimeout(wheelT); wheelT = setTimeout(() => { wheelAcc = 0; }, 250);
+    const steps = Math.trunc(Math.abs(wheelAcc) / 100); // one wheel notch = one step; trackpads add up
+    if (!steps) return;
+    const dir = wheelAcc < 0 ? 1 : -1;
+    wheelAcc = 0;
+    if (t.id === 'qty') {
+      t.value = String(Math.max(1, Math.min(999, (parseInt(t.value, 10) || 0) + dir * steps)));
+    } else {
+      const step = e.shiftKey ? 0.1 : 0.01;
+      let cur = parseFloat(String(t.value).replace(/[$,]/g, ''));
+      if (!(cur >= 0)) { const r = curRow(); cur = (r && (r.market || r.low)) || 0.01; }
+      t.value = Math.max(0.01, Math.round((cur + dir * steps * step) * 100) / 100).toFixed(2);
+    }
+    t.dispatchEvent(new Event('input', { bubbles: true })); // keeps the form state and the price-guard in step
+  }, { passive: false });
   entry.addEventListener('click', (e) => {
     const s = state.sel; if (!s) return;
     const fin = e.target.closest('[data-fin]'); if (fin) return setFinish(fin.dataset.fin);
     const cond = e.target.closest('[data-cond]'); if (cond) return setCond(cond.dataset.cond);
     const pill = e.target.closest('[data-set]');
-    if (pill && pill.dataset.set !== '') { s.price = Number(pill.dataset.set).toFixed(2); s.priceDirty = true; s.outlierOK = false; renderEntry('price'); return; }
+    if (pill && pill.dataset.set !== '') { s.price = Number(pill.dataset.set).toFixed(2); s.priceSrc = pill.dataset.src || 'manual'; s.outlierOK = false; renderEntry('price'); return; }
     if (e.target.closest('#addbtn')) return addToQueue();
     if (e.target.closest('#retrySel')) return selectCard(s.p);
   });
@@ -1259,7 +1393,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     if (e.altKey && (e.code === 'KeyM' || e.code === 'KeyL')) {
       e.preventDefault();
       const r = curRow(); const v = e.code === 'KeyM' ? r.market : r.low;
-      if (v) { s.price = v.toFixed(2); s.priceDirty = true; s.outlierOK = false; renderEntry('price'); }
+      if (v) { s.price = v.toFixed(2); s.priceSrc = e.code === 'KeyM' ? 'market' : 'low'; s.outlierOK = false; renderEntry('price'); }
       return;
     }
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target.id === 'qty') {
@@ -1319,10 +1453,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     enqueue, getTonight: () => tonight, saveSettings,
   });
   invRef = inv;
-  inv.subscribe(() => paintAllOwn());
+  inv.subscribe(() => { paintAllOwn(); reorderOwned(); });
   const buy = globalThis.TQA_BUY.create({
     root, mount: $('buyview'), $, L, state, store, esc, img, toast, isStore: IS_STORE,
-    catalogSearch: (q) => globalSearch(q), // seller portal: find the card in the portal's own catalog
+    catalogSearch: (q) => smartSearch(q), // seller portal: find the card in the portal's own catalog (names or numbers)
     pathname: window.__TQA_PATH || location.pathname, title: window.__TQA_TITLE || document.title,
   });
   // On www.tcgplayer.com only the buyer view exists; on the seller portal you can be in either mode.

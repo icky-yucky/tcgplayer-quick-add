@@ -28,6 +28,26 @@ After editing any file here, click the reload arrow on the extension card, then 
    You don't have to wait for prices to load: qty is editable straight away, and an Enter pressed while it loads adds the card the moment prices arrive (single-finish cards only; if there's a finish to choose it waits for you).
 4. Cards save in the background (up to 3 at a time, never two for the same card). Each save is re-read from TCGplayer to confirm it landed.
 
+### Finding a card by number
+
+- **In a set** (pick the set first): just type the number, `63`, `#63` or `063/193`. Matching numbers come first.
+- **Across all sets**: type a set and a number, like `sv02 63`, `paldea 63/193` or `base 4`. The set is found from its name or code. A bare number (`63`, `063/193`) looks in the sets you've been using lately, and a full `63/193` only keeps cards whose printed total matches.
+- **Buyer search** also takes a full number like `063/193` (it tries the zero-padded form modern sets use, then the plain one older sets use).
+
+### Cards you already list come first
+
+When you search, cards you already list jump to the top (with a quiet "you list ×N" note), keeping the usual order inside each group. Browsing a set with an empty search keeps number order. Turn it off in the gear menu ("Cards I list come first in search").
+
+### Price bubbles and the price box
+
+The **Market / Lowest / Last sold** bubbles show the amounts for the condition and finish you've selected (the small label next to them says which), and the bubble you last used is outlined. The price box follows you: pick **Lowest** for Near Mint Reverse Holofoil, switch to Moderately Played, and the box becomes that condition's lowest. Only a price you typed (or nudged with the wheel) stays put. Each condition has its own numbers; for example one card's Near Mint Reverse Holofoil can have a lowest of $0.04 while its Moderately Played is $0.15.
+
+Note that TCGplayer's "Lowest" for a condition is the cheapest listing by **price + shipping**, so it can differ from the cheapest price alone.
+
+### Mouse wheel on the numbers
+
+Hover the **Qty** or **price** box and scroll: up is more, down is less. Quantity steps by 1, price by 1¢ (hold **Shift** for 10¢). In the Inventory table the wheel only works on the cell you've clicked into (so scrolling the table can never change a price by accident), and it saves a moment after you stop; odd prices still ask you to confirm.
+
 ### Outdated prices light up (search and inventory)
 
 - **Red glow, "⏱ 52d old"**: one of your listings of that card has a price that was set more than 30 days ago. The panel shows a red banner with each outdated listing (age, your price, market), and the condition chip carries the age. Change the number of days in the gear menu.

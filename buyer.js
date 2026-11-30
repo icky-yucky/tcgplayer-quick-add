@@ -122,13 +122,13 @@
 
     mount.innerHTML = isStore
       ? `<div class="bv-left">
-           <div class="bv-bar"><input class="txt bv-q" placeholder="Find a card to compare…" autocomplete="off" spellcheck="false"></div>
+           <div class="bv-bar"><input class="txt bv-q" placeholder="Name or number (63, sv02 63)…" autocomplete="off" spellcheck="false"></div>
            <div class="bv-list"></div>
            <div style="padding:10px 12px;border-top:1px solid var(--line)"><a class="bv-link go bv-openall" style="width:100%;justify-content:center" href="https://www.tcgplayer.com/?tqa=buy" target="_blank" rel="noopener">Open the Buyer view on TCGplayer ↗</a></div>
          </div>
          <div class="bv-right"></div>`
       : `<div class="bv-left">
-           <div class="bv-bar"><input class="txt bv-q" placeholder="Search any card…" autocomplete="off" spellcheck="false">
+           <div class="bv-bar"><input class="txt bv-q" placeholder="Name or number (063/193)…" autocomplete="off" spellcheck="false">
              <select class="bv-line" aria-label="Game">${LINES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></div>
            <div class="bv-list"></div>
          </div>
@@ -160,7 +160,17 @@
       return j.results && j.results[0] ? j.results[0] : { results: [], totalResults: 0, aggregations: {} };
     }
 
+    /** A card number like "63/193" (or "#063 / 193"): modern sets store it zero-padded ("063/193"), older ones plain ("63/124"). */
     async function searchMarket(q, line, signal) {
+      const t = q.trim().replace(/^#\s*/, '');
+      const m = /^(\d{1,3})\s*\/\s*(\d{1,3})$/.exec(t);
+      if (!m) return searchOnce(t, line, signal);
+      const padded = `${m[1].padStart(3, '0')}/${m[2]}`, plain = `${Number(m[1])}/${m[2]}`;
+      const first = await searchOnce(padded, line, signal);
+      return first.length || padded === plain ? first : searchOnce(plain, line, signal);
+    }
+
+    async function searchOnce(q, line, signal) {
       const r0 = await api('/v1/search/request?q=' + encodeURIComponent(q) + '&isList=true', {
         algorithm: 'sales_synonym_v2', from: 0, size: 24,
         filters: { term: line ? { productLineName: [line] } : {}, range: {}, match: {} },
