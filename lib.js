@@ -296,9 +296,41 @@
     return +Math.max((base * pct) / 100, min || 0.01).toFixed(2);
   }
 
+  /* ---- buyer helpers: TCGplayer marketplace listings ---- */
+  const COND_RANK = { 'Near Mint': 0, 'Lightly Played': 1, 'Moderately Played': 2, 'Heavily Played': 3, 'Damaged': 4 };
+  const COND_SHORT = { 'Near Mint': 'NM', 'Lightly Played': 'LP', 'Moderately Played': 'MP', 'Heavily Played': 'HP', 'Damaged': 'DMG' };
+  const condRank = (c) => (c in COND_RANK ? COND_RANK[c] : 9);
+  const printRank = (p) => finishBadge(p).rank;
+
+  /** One listing from the marketplace listings API, trimmed to what the buyer view uses. */
+  function normListing(x) {
+    const price = Number(x.price) || 0;
+    const ship = Number(x.shippingPrice) || 0;
+    return {
+      id: x.listingId, pid: x.productId, printing: x.printing || 'Normal', cond: x.condition, lang: x.language,
+      qty: x.quantity || 0, price, ship, total: +(price + ship).toFixed(2),
+      seller: x.sellerName || '', rating: Number(x.sellerRating) || 0, sales: Number(x.sellerSales) || 0,
+      direct: !!(x.directSeller || x.directListing), gold: !!x.goldSeller, verified: !!x.verifiedSeller,
+      pro: Array.isArray(x.sellerPrograms) && x.sellerPrograms.length > 0,
+      photos: x.customData && x.customData.images ? x.customData.images.length : 0,
+      where: x.sellerAddress ? [x.sellerAddress.territory, x.sellerAddress.country].filter(Boolean).join(', ') : '',
+    };
+  }
+
+  const BUYER_SORTS = {
+    total: (a, b) => a.total - b.total || a.price - b.price,
+    priceAsc: (a, b) => a.price - b.price || a.total - b.total,
+    priceDesc: (a, b) => b.price - a.price || a.total - b.total,
+    qtyDesc: (a, b) => b.qty - a.qty || a.total - b.total,
+    type: (a, b) => printRank(a.printing) - printRank(b.printing) || condRank(a.cond) - condRank(b.cond) || a.total - b.total,
+    cond: (a, b) => condRank(a.cond) - condRank(b.cond) || printRank(a.printing) - printRank(b.printing) || a.total - b.total,
+    rating: (a, b) => b.rating - a.rating || b.sales - a.sales || a.total - b.total,
+  };
+  const sortListings = (rows, mode) => rows.slice().sort(BUYER_SORTS[mode] || BUYER_SORTS.total);
+
   const fmt = (n) => (typeof n === 'number' && isFinite(n) ? n.toFixed(2) : '—');
 
-  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, tonightStart, tonightMaps, splitOwn, deltaPct, refPrice, invRows, invQuery, invStats, repriceTo, SORTS, fmt };
+  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, tonightStart, tonightMaps, splitOwn, deltaPct, refPrice, invRows, invQuery, invStats, repriceTo, SORTS, COND_RANK, COND_SHORT, condRank, printRank, normListing, sortListings, fmt };
   root.TQA_LIB = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

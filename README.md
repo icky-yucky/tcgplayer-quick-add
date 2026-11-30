@@ -1,8 +1,12 @@
 # TCGplayer Quick Add
 
-A fast, keyboard-first front end for your TCGplayer seller inventory: add cards quickly, see what you already list, and edit your inventory in bulk.
-It runs on top of the normal seller portal (`store.tcgplayer.com/admin`) using your own logged-in session.
-Nothing leaves your browser except the same requests the portal itself makes.
+A fast, keyboard-first front end for TCGplayer, in two modes:
+
+- **Seller** (on the seller portal): add cards quickly, see which prices are outdated, and edit your inventory in bulk.
+- **Buyer** (on tcgplayer.com product pages): see every listing of a card sorted by type and condition, and find the cheapest Near Mint Reverse Holofoil (or any combination) in one click.
+
+It runs on top of the normal TCGplayer pages using your own browser session.
+Nothing leaves your browser except the same requests TCGplayer's own pages make.
 
 ## Install in Vivaldi (or any Chromium browser)
 
@@ -44,12 +48,24 @@ Press **Alt+I** (or click Inventory). The first time it reads everything you lis
 - **Bulk**: tick rows, then **Reprice** to a percentage of market or lowest listing (never below your minimum), **Mark prices current**, or **Set qty to 0**. Reprice and removal ask for a second click to confirm.
 - Every change goes through the same save queue as adding cards, and is re-read from TCGplayer to confirm it landed.
 
+## Buyer mode
+
+Open any card on `www.tcgplayer.com` (product or search pages), press **Alt+Q**, and the overlay opens in Buyer mode on that card. You can also search for any card in the overlay.
+
+- **Cheapest by type and condition**: a grid with a row per printing (Normal, Holofoil, Reverse Holofoil…) and a column per condition, each cell showing the cheapest price + shipping and how many listings exist. The overall cheapest is starred, the cheapest in each condition is green. **Click a cell** to see just those listings (click again to clear). That is the "cheapest Near Mint Reverse Holo" answer in one click.
+- **Filters**: type and condition chips (with counts, pick several), language, Direct only, Gold Star only, minimum quantity.
+- **Sorting**: price + shipping, **type then condition then price**, condition then type, price only (either way), most copies, best seller rating. Price and quantity sorts are done by TCGplayer, so you get the true top of the list. **Group by type** splits the list under a header per printing; when you sort or group by type, each type is loaded on its own so cheap Normals never push the Reverse Holos off the list.
+- Up to 300 listings load at first (more with **Load more**). Each row has an **Open ↗** link that takes you to that card on TCGplayer with the same type, condition and language already selected. Nothing is ever bought for you.
+
+On the seller portal the **Buyer** tab is a card finder: TCGplayer only lets its own pages read marketplace listings, so picking a card there opens it on tcgplayer.com with the overlay already in Buyer mode.
+
 ## Keys
 
 | Key | Does |
 | --- | --- |
 | `Alt+Q` | Open / close |
-| `Alt+A` / `Alt+I` | Add tab / Inventory tab |
+| `Alt+S` / `Alt+B` | Seller mode / Buyer mode |
+| `Alt+A` / `Alt+I` | Add tab / Inventory tab (seller) |
 | `Alt+G` | Grid / list view (Add tab) |
 | `Alt+←` `Alt+→` | Switch finish (Holofoil / Reverse Holofoil / Normal) |
 | `Alt+1` … `Alt+5` | Condition NM / LP / MP / HP / DMG |
@@ -69,5 +85,6 @@ Click the pill twice to go **LIVE**. Do one test change first and check it in th
 
 - This is an **unofficial** tool and is not affiliated with or endorsed by TCGplayer. Use it with your own seller account, at your own risk, and check TCGplayer's terms of service for automation before relying on it.
 - Adding **adds** to what you already list for that exact condition and finish. Editing in the Inventory tab **sets** the exact quantity and price.
-- This uses TCGplayer's internal portal endpoints (the same ones the page uses). They are undocumented, so a portal update could break it.
+- This uses TCGplayer's internal endpoints (the same ones its own pages use). They are undocumented, so a TCGplayer update could break it. Buyer mode makes a handful of small requests when you open a card (one per type and condition, plus pages of listings).
+- The extension now also runs on `www.tcgplayer.com/product/*` and `/search/*`, so your browser may ask you to approve that extra access when you reload it.
 - It does not touch your inventory visibility. If your inventory status is Hidden, new listings stay hidden until you turn it live in the portal.

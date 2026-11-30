@@ -4,6 +4,9 @@
   if (window.__tqaLoaded) return;
   window.__tqaLoaded = true;
   const L = globalThis.TQA_LIB;
+  // The seller tools only work on the seller portal; the buyer tools only on www.tcgplayer.com (TCGplayer lets only its own pages read listings).
+  const HOST = window.__TQA_HOST || location.hostname;
+  const IS_STORE = HOST === 'store.tcgplayer.com';
 
   /* ------------------------------------------------------------------ constants */
   const GAMES = [
@@ -31,7 +34,8 @@
     minPrice: 0.01,
     defaultCond: 'NM',
     view: 'grid', // grid | list
-    tab: 'add', // add | inv
+    tab: 'add', // add | inv | buy
+    sellerTab: 'add', // the seller tab to return to
     nightHour: 6, // "tonight" starts at the most recent 6:00 AM
     outdatedDays: 30, // a price set longer ago than this is "outdated"
     priceBaseline: 0, // when your existing prices were last set (epoch ms; 0 = unknown, count from first sight)
@@ -452,6 +456,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .tabs button{border:0;background:transparent;color:var(--mute);padding:7px 16px;border-radius:8px;font-weight:700;cursor:pointer;transition:background-color .12s,color .12s}
 .tabs button:hover{color:var(--text)}
 .tabs button.on{background:rgba(139,124,255,.28);color:#fff}
+.modes{display:flex;gap:2px;background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:3px}
+.modes button{border:0;background:transparent;color:var(--mute);padding:7px 16px;border-radius:8px;font-weight:800;cursor:pointer;transition:background-color .12s,color .12s}
+.modes button:hover{color:var(--text)}
+.modes button.on{background:linear-gradient(135deg,rgba(139,124,255,.45),rgba(82,199,240,.3));color:#fff}
+.shell[data-tab="buy"] #tabs,.shell[data-host="www"] #tabs{display:none}
 .invview{display:none;grid-column:1/3;min-width:0}
 .shell[data-tab="inv"] .searchcol,.shell[data-tab="inv"] .entry{display:none}
 .shell[data-tab="inv"] .invview{display:flex}
@@ -480,11 +489,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 `;
   try {
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(CSS + (globalThis.TQA_INV ? TQA_INV.CSS : ''));
+    sheet.replaceSync(CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '') + (globalThis.TQA_BUY ? TQA_BUY.CSS : ''));
     root.adoptedStyleSheets = [sheet];
   } catch (e) {
     const st = document.createElement('style');
-    st.textContent = CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '');
+    st.textContent = CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '') + (globalThis.TQA_BUY ? TQA_BUY.CSS : '');
     root.appendChild(st);
   }
 
@@ -496,6 +505,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   <div class="shell" role="dialog" aria-label="TCGplayer Quick Add">
     <header>
       <div class="brand"><span class="bolt"></span>Quick Add</div>
+      <div class="modes" id="modes" role="tablist">
+        <button type="button" data-mode="seller" title="Add and manage your listings (Alt+S)">Seller</button>
+        <button type="button" data-mode="buyer" title="Compare listings as a buyer (Alt+B)">Buyer</button>
+      </div>
       <div class="tabs" id="tabs" role="tablist">
         <button type="button" data-tab="add" title="Add cards (Alt+A)">Add</button>
         <button type="button" data-tab="inv" title="Your inventory (Alt+I)">Inventory</button>
@@ -522,6 +535,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       </section>
       <section class="col entry" id="entry"></section>
       <section class="col invview" id="invview"></section>
+      <section class="buyview" id="buyview"></section>
       <section class="col queue">
         <div class="qhead"><h3>This session</h3><small id="qtotal"></small></div>
         <div class="stats" id="stats"></div>
@@ -1101,10 +1115,12 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     document.documentElement.style.overflow = 'hidden';
     // Stop the portal underneath from painting at all while we're on top (it's a heavy page).
     if (document.body) { document.body.dataset.tqaVis = document.body.style.visibility || ''; document.body.style.visibility = 'hidden'; }
-    if (state.s.tab === 'inv') inv.onShow(); else $('q').focus();
-    inv.maybeSync(); // keeps price ages current for the search highlights too
-    loadSets(state.s.cat).then(() => { if (setUI.open) renderSetList(); });
-    if (state.s.setId && !state.pool && !state.loadingSet) refreshPool();
+    showTab(effTab());
+    if (IS_STORE) {
+      inv.maybeSync(); // keeps price ages current for the search highlights too
+      loadSets(state.s.cat).then(() => { if (setUI.open) renderSetList(); });
+      if (state.s.setId && !state.pool && !state.loadingSet) refreshPool();
+    }
   }
   function closeApp() {
     state.open = false;
@@ -1266,10 +1282,14 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG') {
       e.preventDefault();
       if (state.s.tab === 'add') setView(state.s.view === 'grid' ? 'list' : 'grid');
-    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyA') {
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyA' && IS_STORE) {
       e.preventDefault(); setTab('add');
-    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyI') {
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyI' && IS_STORE) {
       e.preventDefault(); setTab('inv');
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyB') {
+      e.preventDefault(); setTab('buy');
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyS') {
+      e.preventDefault(); setTab(state.s.sellerTab || 'add');
     }
   });
   $('tabs').addEventListener('click', (e) => {
@@ -1295,17 +1315,40 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   });
   invRef = inv;
   inv.subscribe(() => paintAllOwn());
+  const buy = globalThis.TQA_BUY.create({
+    root, mount: $('buyview'), $, L, state, store, esc, img, toast, isStore: IS_STORE,
+    catalogSearch: (q) => globalSearch(q), // seller portal: find the card in the portal's own catalog
+    pathname: window.__TQA_PATH || location.pathname, title: window.__TQA_TITLE || document.title,
+  });
+  // On www.tcgplayer.com only the buyer view exists; on the seller portal you can be in either mode.
+  const effTab = () => (IS_STORE ? state.s.tab : 'buy');
   function syncTab() {
-    root.querySelector('.shell').dataset.tab = state.s.tab;
-    root.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.s.tab));
+    const t = effTab();
+    const shell = root.querySelector('.shell');
+    shell.dataset.tab = t;
+    shell.dataset.host = IS_STORE ? 'store' : 'www';
+    root.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+    root.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', (b.dataset.mode === 'buyer') === (t === 'buy')));
+  }
+  function showTab(t) {
+    if (t === 'inv') inv.onShow(); else if (t === 'buy') buy.onShow(); else $('q').focus();
   }
   function setTab(t) {
-    if (t !== 'add' && t !== 'inv') return;
+    if (t !== 'add' && t !== 'inv' && t !== 'buy') return;
+    if (!IS_STORE && t !== 'buy') { // seller tools live on the seller portal
+      window.open('https://store.tcgplayer.com/admin/product/catalog', '_blank', 'noopener');
+      return;
+    }
     state.s.tab = t;
+    if (t !== 'buy') state.s.sellerTab = t;
     saveSettings();
     syncTab();
-    if (t === 'inv') inv.onShow(); else $('q').focus();
+    showTab(t);
   }
+  $('modes').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-mode]'); if (!b) return;
+    setTab(b.dataset.mode === 'buyer' ? 'buy' : state.s.sellerTab || 'add');
+  });
 
   /* ------------------------------------------------------------------ boot */
   (async function init() {
@@ -1321,13 +1364,18 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     syncView();
     syncTab();
     await inv.load();
+    await buy.load();
     renderResults();
     renderEntry();
     renderQueue();
-    loadSets(state.s.cat);
-    if (state.s.setId) refreshPool();
+    if (IS_STORE) {
+      loadSets(state.s.cat);
+      if (state.s.setId) refreshPool();
+    } else if (/[?&]tqa=buy\b/.test(window.__TQA_SEARCH || location.search)) {
+      openApp(); // we were sent here from the seller portal to compare a card
+    }
   })();
 
   // handy for debugging from the console
-  window.__tqa = { state, openApp, closeApp, inv, setTab, owned, manageCache };
+  window.__tqa = { state, openApp, closeApp, inv, buy, setTab, owned, manageCache };
 })();
