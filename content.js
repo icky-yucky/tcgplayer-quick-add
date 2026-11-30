@@ -19,6 +19,7 @@
     sets: '/admin/catalog/sets',
     manage: (id) => `/admin/product/manage/${id}`,
     save: '/admin/product/updateinventory',
+    stock: '/admin/product/updateinstockquantities',
   };
   const DEFAULTS = {
     dryRun: true, // first run is always safe
@@ -30,6 +31,8 @@
     minPrice: 0.01,
     defaultCond: 'NM',
     view: 'grid', // grid | list
+    tab: 'add', // add | inv
+    nightHour: 6, // "tonight" starts at the most recent 6:00 AM
     recents: {}, // { [cat]: [{id,name}] }
   };
   const img = (id, w) => `https://tcgplayer-cdn.tcgplayer.com/product/${id}_${w}w.jpg`;
@@ -90,7 +93,59 @@
     if (!(r.headers.get('content-type') || '').includes('json')) throw new SessionError();
     return r.json();
   }
-  const compact = (p) => ({ id: p.ProductId, n: p.ProductName, s: p.SetName, r: p.Rarity, num: p.Number, own: p.Quantity || 0 });
+  const metaCache = new Map(); // productId -> {id,n,s,r,num,line} for everything we've seen
+  const compact = (p) => {
+    const o = { id: p.ProductId, n: p.ProductName, s: p.SetName, r: p.Rarity, num: p.Number, line: p.ProductLine };
+    metaCache.set(o.id, o);
+    return o;
+  };
+
+  /* ---- what you own: one batch call gives your quantity for a whole list of cards ---- */
+  const owned = new Map(); // productId -> your total quantity
+  async function fetchOwned(ids) {
+    const res = new Map();
+    for (let i = 0; i < ids.length; i += 250) {
+      const chunk = ids.slice(i, i + 250);
+      const r = await fetch(URLS.stock, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ productIds: chunk, cachedProductQuantities: chunk.map(() => 0), onlyMyInventory: true, onlyListos: false }),
+        credentials: 'same-origin',
+      });
+      if (!r.ok) throw new Error('TCGplayer answered ' + r.status);
+      const arr = await r.json();
+      if (!Array.isArray(arr) || arr.length !== chunk.length) throw new Error('Unexpected stock response');
+      chunk.forEach((id, k) => { const q = arr[k].Quantity || 0; owned.set(id, q); res.set(id, q); });
+    }
+    return res;
+  }
+  const refreshOwned = (ids) => fetchOwned(ids).then(paintAllOwn).catch(() => {});
+
+  // "Tonight" = since the most recent 6 AM. What you added tonight (via this tool) is calm; what was already listed before is urgent.
+  let tonight = { byProduct: new Map(), bySku: new Map() };
+  const recomputeTonight = () => { tonight = L.tonightMaps(state.queue, L.tonightStart(state.s.nightHour)); };
+  const ownInfo = (id) => L.splitOwn(owned.get(id) || 0, tonight.byProduct.get(id) || 0);
+  const ownSig = (o) => o.pre + '/' + o.tn;
+  const ownClass = (o) => (o.pre ? ' pre' : o.tn ? ' tn' : '');
+  const ownPills = (o) => (o.pre ? `<span class="op pre">⚠ Listed ×${o.pre}</span>` : '') + (o.tn ? `<span class="op tn">Tonight ×${o.tn}</span>` : '');
+  function paintOwnEl(el) {
+    const o = ownInfo(Number(el.dataset.pid));
+    const sig = ownSig(o);
+    if (el.dataset.own === sig) return;
+    el.dataset.own = sig;
+    el.classList.remove('pre', 'tn');
+    const c = ownClass(o).trim();
+    if (c) el.classList.add(c);
+    const box = el.querySelector('.ownrow');
+    if (box) box.innerHTML = ownPills(o);
+  }
+  function paintOwn(id) { root.querySelectorAll(`#results .res[data-pid="${id}"]`).forEach(paintOwnEl); }
+  function paintAllOwn() { root.querySelectorAll('#results .res').forEach(paintOwnEl); }
+  function noteOwned(id, rows) {
+    const q = rows.reduce((n, r) => n + (r.qty || 0), 0);
+    if (owned.get(id) !== q) { owned.set(id, q); paintOwn(id); }
+  }
+  const manageHooks = []; // other modules (the inventory tab) listen for fresh per-card data
 
   async function loadSets(cat) {
     if (state.setsFor === cat && state.sets.length) return;
@@ -143,6 +198,8 @@
       const rows = L.parseManage(await r.text());
       if (!rows || !rows.length) throw new Error('Could not read this product’s listing options.');
       noteFinishes(id, rows); // every manage read teaches us which printings this card has
+      noteOwned(id, rows); // ...and how many of it you currently list
+      for (const f of manageHooks) { try { f(id, rows); } catch (e) { /* a listener must never break a read */ } }
       return { rows };
     });
     manageCache.set(id, { t: Date.now(), p });
@@ -172,13 +229,16 @@
       const row = rows.find((r) => r.sku === it.sku);
       if (!row) throw new Error('That condition is no longer offered for this card.');
       const existing = row.qty || 0;
-      const newQty = existing + it.qty;
+      // An add puts more on top of what's listed; an edit (from the Inventory tab) sets the exact quantity.
+      const newQty = it.kind === 'set' ? it.qty : existing + it.qty;
       it.expectQty = newQty;
       it.before = existing;
       if (state.s.dryRun) {
         console.log('[Quick Add] dry run — would POST', URLS.save, L.buildPayload(row, newQty, it.price));
         it.status = 'dry';
-        it.msg = existing ? `Would make it ×${newQty} (you have ×${existing})` : `Would list ×${newQty}`;
+        it.msg = it.kind === 'set'
+          ? `Would set ×${newQty} at $${L.fmt(it.price)} (now ×${existing} at $${L.fmt(row.price)})`
+          : existing ? `Would make it ×${newQty} (you have ×${existing})` : `Would list ×${newQty}`;
       } else {
         const body = L.param(L.buildPayload(row, newQty, it.price));
         it.sent = true;
@@ -207,7 +267,7 @@
     const okPrice = r && Math.abs((r.price || 0) - it.price) < 0.005;
     if (okQty && okPrice) {
       it.status = 'done';
-      it.msg = `Saved ×${it.expectQty}`;
+      it.msg = it.kind === 'set' ? `Updated · ×${it.expectQty} at $${L.fmt(it.price)}` : `Saved ×${it.expectQty}`;
     } else {
       it.status = 'error';
       it.msg = `Sent, but TCGplayer shows ×${r ? r.qty ?? 0 : '?'} at $${r ? L.fmt(r.price) : '?'} — check it.`;
@@ -215,7 +275,7 @@
   }
 
   async function persistLog() {
-    const keep = state.queue.filter((x) => x.status === 'done' || x.status === 'dry').slice(0, 150);
+    const keep = state.queue.filter((x) => x.status === 'done' || x.status === 'dry').slice(0, 1000);
     await store.set('log', keep);
   }
 
@@ -377,15 +437,43 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .settings select{padding:6px 8px}
 .err{color:var(--err);padding:14px 18px}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.1);border-radius:10px;border:2px solid transparent;background-clip:content-box}
+.tabs{display:flex;gap:2px;background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:3px}
+.tabs button{border:0;background:transparent;color:var(--mute);padding:7px 16px;border-radius:8px;font-weight:700;cursor:pointer;transition:background-color .12s,color .12s}
+.tabs button:hover{color:var(--text)}
+.tabs button.on{background:rgba(139,124,255,.28);color:#fff}
+.invview{display:none;grid-column:1/3;min-width:0}
+.shell[data-tab="inv"] .searchcol,.shell[data-tab="inv"] .entry{display:none}
+.shell[data-tab="inv"] .invview{display:flex}
+.shell[data-tab="inv"] #game,.shell[data-tab="inv"] .setwrap{display:none}
+.res.pre{border-color:#ff4d5e;background:linear-gradient(135deg,rgba(255,77,94,.22),rgba(255,140,0,.1));box-shadow:0 0 0 1px rgba(255,77,94,.55),0 0 22px rgba(255,77,94,.3)}
+.res.pre.on{border-color:#fff}
+.res.tn{border-color:rgba(61,220,151,.5);background:rgba(61,220,151,.08)}
+.res.tn.on{border-color:rgba(61,220,151,.95)}
+.ownrow{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.ownrow:empty{display:none}
+.op{font:800 10px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.4px;text-transform:uppercase;padding:4px 7px;border-radius:6px;white-space:nowrap}
+.op.pre{background:#ff4d5e;color:#fff;box-shadow:0 0 12px rgba(255,77,94,.55)}
+.op.tn{background:rgba(61,220,151,.18);color:#6ff0b6;box-shadow:inset 0 0 0 1px rgba(61,220,151,.45)}
+.banner{border-radius:12px;padding:11px 13px;margin:0 0 14px;display:flex;flex-direction:column;gap:3px}
+.banner b{font-size:14px}
+.banner span{font-size:12.5px}
+.banner em{font-size:12px;font-style:normal;opacity:.85}
+.banner.pre{background:linear-gradient(135deg,rgba(255,77,94,.3),rgba(255,140,0,.16));border:1px solid #ff4d5e;color:#ffe3e6;box-shadow:0 0 0 1px rgba(255,77,94,.35),0 8px 28px rgba(255,77,94,.22)}
+.banner.tn{background:rgba(61,220,151,.1);border:1px solid rgba(61,220,151,.4);color:#c9f7e2}
+.chip .q{position:absolute;left:-6px;top:-8px;z-index:1;box-shadow:0 2px 8px rgba(0,0,0,.45);font:800 9.5px/1 ui-sans-serif,system-ui,sans-serif;font-style:normal;padding:2px 4px;border-radius:5px}
+.chip .q.pre{background:#ff4d5e;color:#fff}
+.chip .q.tn{background:rgba(61,220,151,.25);color:#6ff0b6}
+.qi .ek{font-size:9.5px;letter-spacing:.6px;color:var(--acc);margin-right:2px}
+@media (max-width:1000px){.invview{grid-column:auto}}
 @media (max-width:1000px){main,.shell.v-grid main{grid-template-columns:1fr;overflow:auto}.col{border-right:0;border-bottom:1px solid var(--line);min-height:380px}}
 `;
   try {
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(CSS);
+    sheet.replaceSync(CSS + (globalThis.TQA_INV ? TQA_INV.CSS : ''));
     root.adoptedStyleSheets = [sheet];
   } catch (e) {
     const st = document.createElement('style');
-    st.textContent = CSS;
+    st.textContent = CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '');
     root.appendChild(st);
   }
 
@@ -397,6 +485,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   <div class="shell" role="dialog" aria-label="TCGplayer Quick Add">
     <header>
       <div class="brand"><span class="bolt"></span>Quick Add</div>
+      <div class="tabs" id="tabs" role="tablist">
+        <button type="button" data-tab="add" title="Add cards (Alt+A)">Add</button>
+        <button type="button" data-tab="inv" title="Your inventory (Alt+I)">Inventory</button>
+      </div>
       <select id="game" aria-label="Game"></select>
       <div class="setwrap">
         <input class="setq" id="setq" placeholder="All sets — type to pick a set" autocomplete="off" spellcheck="false">
@@ -408,7 +500,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <button class="iconbtn" id="close" type="button" title="Close (Esc)">✕</button>
     </header>
     <main>
-      <section class="col">
+      <section class="col searchcol">
         <div class="searchbox"><input class="txt" id="q" placeholder="Name or number…" autocomplete="off" spellcheck="false">
           <div class="seg" id="viewseg" role="group" aria-label="View">
             <button type="button" data-view="grid" title="Grid (Alt+G)"><svg viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/></svg></button>
@@ -418,6 +510,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
         <div class="hint"><span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> move</span><span><kbd>Enter</kbd> pick</span><span><kbd>Alt+G</kbd> grid / list</span><span><kbd>Esc</kbd> close</span></div>
       </section>
       <section class="col entry" id="entry"></section>
+      <section class="col invview" id="invview"></section>
       <section class="col queue">
         <div class="qhead"><h3>This session</h3><small id="qtotal"></small></div>
         <div class="stats" id="stats"></div>
@@ -429,6 +522,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <div class="row">Start price from<select id="ps"><option value="market">Market price</option><option value="lowest">Lowest listing</option><option value="none">Blank</option></select></div>
       <div class="row">Percent of that<input id="pm" inputmode="numeric"></div>
       <div class="row">Never below $<input id="pmin" inputmode="decimal"></div>
+      <div class="row">"Tonight" starts at (hour)<input id="nh" inputmode="numeric"></div>
       <div class="row">Default condition<select id="dc"><option>NM</option><option>LP</option><option>MP</option><option>HP</option><option>DMG</option></select></div>
     </div>
     <div class="toast" id="toast"></div>
@@ -530,7 +624,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     state.loadingSet = true; state.searchErr = ''; renderResults();
     try {
       const pool = await loadSetProducts(cat, setId);
-      if (state.s.cat === cat && state.s.setId === setId) state.pool = pool;
+      if (state.s.cat === cat && state.s.setId === setId) { state.pool = pool; refreshOwned(pool.map((p) => p.id)); }
     } catch (e) {
       state.searchErr = e.message; state.pool = null;
     }
@@ -557,6 +651,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
         const res = await globalSearch(q);
         if (state.q.trim() !== q) return;
         state.results = res; state.active = 0; state.searchErr = '';
+        refreshOwned(res.map((p) => p.id));
       } catch (e) {
         if (e.name === 'AbortError') return;
         state.searchErr = e.message; state.results = [];
@@ -602,7 +697,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     let h = '';
     for (let i = from; i < to; i++) {
       const p = state.results[i];
-      h += `<div class="res${i === state.active ? ' on' : ''}" data-i="${i}" data-pid="${p.id}"><div class="art2"><img loading="lazy" decoding="async" src="${img(p.id, 200)}" alt="">${p.own > 0 ? `<span class="own2" title="You already list ×${p.own}">×${p.own}</span>` : ''}</div><div class="grow"><div class="t">${esc(p.n)}</div><div class="m">${esc(p.num ? '#' + p.num : '—')}${p.r ? ' · ' + esc(p.r) : ''}${showSet ? ' · ' + esc(p.s) : ''}</div></div><div class="fin">${badgesHTML(p.id)}</div></div>`;
+      const o = ownInfo(p.id);
+      h += `<div class="res${i === state.active ? ' on' : ''}${ownClass(o)}" data-i="${i}" data-pid="${p.id}" data-own="${ownSig(o)}"><div class="art2"><img loading="lazy" decoding="async" src="${img(p.id, 200)}" alt=""></div><div class="grow"><div class="t">${esc(p.n)}</div><div class="m">${esc(p.num ? '#' + p.num : '—')}${p.r ? ' · ' + esc(p.r) : ''}${showSet ? ' · ' + esc(p.s) : ''}</div><div class="ownrow">${ownPills(o)}</div></div><div class="fin">${badgesHTML(p.id)}</div></div>`;
     }
     return h;
   };
@@ -762,7 +858,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     renderEntry(sel.cancelled ? undefined : 'qty');
     if (sel.autoAdd && !sel.error) {
       // You already pressed Enter while it loaded: add now, unless there's a finish to choose or no price to use.
-      if (finishes().length === 1 && parseFloat(sel.price) > 0) addToQueue();
+      const preQty = sel.rows.reduce((n, r) => n + skuOwn(r).pre, 0);
+      if (preQty > 0) toast('⚠ Already listed before tonight — check the banner, then Enter to add anyway');
+      else if (finishes().length === 1 && parseFloat(sel.price) > 0) addToQueue();
       else toast(finishes().length > 1 ? 'Pick a finish, then Enter' : 'Enter a price, then Enter');
     }
   }
@@ -784,6 +882,22 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     s.outlierOK = false;
     renderEntry(focusedId());
   }
+  const skuOwn = (r) => L.splitOwn(r.qty || 0, tonight.bySku.get(r.sku) || 0);
+  const qMark = (o) => (o.pre ? `<i class="q pre">×${o.pre}</i>` : '') + (o.tn ? `<i class="q tn">+${o.tn}</i>` : '');
+  function ownBannerHTML(rows) {
+    let pre = 0, tn = 0;
+    const preBits = [], tnBits = [];
+    for (const r of rows) {
+      const o = skuOwn(r);
+      const label = `${r.cond || r.name}${r.finish && r.finish !== 'Normal' ? ' ' + r.finish : ''}`;
+      if (o.pre) { pre += o.pre; preBits.push(`${label} ×${o.pre}`); }
+      if (o.tn) { tn += o.tn; tnBits.push(`${label} ×${o.tn}`); }
+    }
+    return (
+      (pre ? `<div class="banner pre"><b>⚠ Already listed before tonight · ×${pre}</b><span>${esc(preBits.join('  ·  '))}</span><em>If this one came out of your live pile, it is already counted.</em></div>` : '') +
+      (tn ? `<div class="banner tn"><b>Added tonight · ×${tn}</b><span>${esc(tnBits.join('  ·  '))}</span></div>` : '')
+    );
+  }
   const focusedId = () => (root.activeElement && (root.activeElement.id === 'qty' || root.activeElement.id === 'price') ? root.activeElement.id : 'qty');
 
   function renderEntry(focusId) {
@@ -796,7 +910,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const p = s.p;
     const head = `<div class="head"><div class="art"><img src="${img(p.id, 400)}" alt=""></div><div class="meta"><h2>${esc(p.n)}</h2><p>${esc(p.s)}</p><p>${esc(p.num ? '#' + p.num : '')}${p.r ? ' · ' + esc(p.r) : ''}</p>%OWN%</div></div>`;
     if (s.loading) {
-      el.innerHTML = head.replace('%OWN%', '') + `
+      const o0 = ownInfo(p.id); // known from the batch lookup, so the warning shows before the card's details arrive
+      const early = (o0.pre ? `<div class="banner pre"><b>⚠ Already listed before tonight · ×${o0.pre}</b><em>Loading details…</em></div>` : '') + (o0.tn ? `<div class="banner tn"><b>Added tonight · ×${o0.tn}</b></div>` : '');
+      el.innerHTML = early + head.replace('%OWN%', '') + `
       <div class="lbl"><span>Quantity & price</span></div>
       <div class="fields">
         <div class="fld" id="fq"><label for="qty">Qty</label><input class="txt" id="qty" inputmode="numeric" value="${esc(s.qty)}" autocomplete="off"></div>
@@ -813,21 +929,21 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     }
     const row = curRow();
     const fins = finishes();
-    const dupes = state.queue.filter((x) => x.productId === p.id && x.sku === row.sku && x.status !== 'error').reduce((n, x) => n + x.qty, 0);
-    const own = row.qty > 0 ? `<span class="own">You already list ×${row.qty}${row.price ? ' at $' + L.fmt(row.price) : ''}</span>` : '';
-    const dupe = dupes ? `<span class="own" style="margin-left:6px">Added ×${dupes} this session</span>` : '';
     const finChips =
       fins.length > 1
-        ? `<div class="lbl"><span>Finish</span><span>Alt + ← →</span></div><div class="chips">${fins.map((f) => `<div class="chip ${f === s.finish ? 'on' : ''}" data-fin="${esc(f)}"><b>${esc(f)}</b></div>`).join('')}</div>`
+        ? `<div class="lbl"><span>Finish</span><span>Alt + ← →</span></div><div class="chips">${fins.map((f) => {
+            const sum = s.rows.filter((r) => r.finish === f).reduce((a, r) => { const o = skuOwn(r); return { pre: a.pre + o.pre, tn: a.tn + o.tn }; }, { pre: 0, tn: 0 });
+            return `<div class="chip ${f === s.finish ? 'on' : ''}" data-fin="${esc(f)}"><b>${esc(f)}</b>${qMark(sum)}</div>`;
+          }).join('')}</div>`
         : '';
     const hasConds = s.rows.some((r) => r.cond);
     const condChips = hasConds
       ? `<div class="lbl"><span>Condition</span><span>Alt + 1–5</span></div><div class="chips">${L.CONDS.map(([code, full], i) => {
           const r = s.rows.find((x) => x.finish === s.finish && x.cond === code);
-          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}" data-cond="${code}" title="${full}"><span class="k">${i + 1}</span><b>${code}</b><small>${r && r.market ? '$' + L.fmt(r.market) : '—'}</small></div>`;
+          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}" data-cond="${code}" title="${full}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark(skuOwn(r)) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}</small></div>`;
         }).join('')}</div>`
       : '';
-    el.innerHTML = `${head.replace('%OWN%', own + dupe)}
+    el.innerHTML = `${ownBannerHTML(s.rows)}${head.replace('%OWN%', '')}
       ${finChips}${condChips}
       <div class="lbl"><span>Quantity & price</span></div>
       <div class="fields">
@@ -870,26 +986,32 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       warn(`$${L.fmt(price)} is ${(price / ref).toFixed(1)}× the market price ($${L.fmt(ref)}). Press Enter again to confirm.`);
       return;
     }
-    state.queue.unshift({
-      id: uid(), productId: s.p.id, name: s.p.n, set: s.p.s, num: s.p.num, sku: row.sku,
+    enqueue({
+      kind: 'add', productId: s.p.id, name: s.p.n, set: s.p.s, num: s.p.num, sku: row.sku,
       cond: row.cond, finish: row.finish, condName: row.name, qty, price: +price.toFixed(2),
-      status: 'pending', msg: '', t: Date.now(),
     });
-    renderQueue();
     toast(`Added ${s.p.n} · ${row.cond || row.name} · ×${qty} · $${L.fmt(price)}`);
     state.sel = null;
     renderEntry();
     $('q').value = ''; state.q = '';
     runSearch();
     $('q').focus();
+  }
+
+  /** Put a save on the background queue ('add' puts more on top; 'set' sets the exact qty + price). */
+  function enqueue(item) {
+    state.queue.unshift({ id: uid(), status: 'pending', msg: '', t: Date.now(), ...item });
+    renderQueue();
     pump();
   }
 
   /* ------------------------------------------------------------------ queue panel */
   function renderQueue() {
+    recomputeTonight();
+    paintAllOwn();
     const q = state.queue;
     const cnt = (st) => q.filter((x) => x.status === st).length;
-    const saved = q.filter((x) => x.status === 'done' || x.status === 'dry');
+    const saved = q.filter((x) => (x.status === 'done' || x.status === 'dry') && x.kind !== 'set');
     const cards = saved.reduce((n, x) => n + x.qty, 0);
     const value = saved.reduce((n, x) => n + x.qty * x.price, 0);
     $('qtotal').textContent = q.length ? `${cards} cards · $${value.toFixed(2)}` : '';
@@ -907,7 +1029,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       list.querySelector('.empty')?.remove();
       const items = q.slice(0, 200);
       items.forEach((x, i) => {
-        const sig = x.status + '|' + x.msg + '|' + x.qty + '|' + x.price + '|' + !!x.sent;
+        const sig = x.status + '|' + x.msg + '|' + x.qty + '|' + x.price + '|' + !!x.sent + '|' + (x.kind || '');
         let el = qEls.get(x.id);
         if (!el) {
           el = document.createElement('div');
@@ -925,7 +1047,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       while (list.children.length > items.length) { qEls.delete(list.lastElementChild.dataset.id); list.lastElementChild.remove(); }
     }
     state.unloadWarn = q.some((x) => x.status === 'pending' || x.status === 'saving');
+    for (const f of queueListeners) f();
   }
+  const queueListeners = [];
   const qEls = new Map();
   function qiHTML(x) {
     const icon = { pending: '', saving: '', done: '✓', dry: '◌', error: '!' }[x.status];
@@ -933,7 +1057,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const act = x.status === 'error' ? (x.sent ? `<button class="mini" data-act="recheck" data-id="${x.id}">Recheck</button>` : `<button class="mini" data-act="retry" data-id="${x.id}">Retry</button>`) : '';
     return `<div class="st ${x.status}">${icon}</div><img loading="lazy" decoding="async" src="${img(x.productId, 75)}" alt="">
       <div class="grow"><div class="t">${esc(x.name)}</div>
-      <div class="m">${esc(x.cond || x.condName)}${x.finish && x.finish !== 'Normal' ? ' · ' + esc(x.finish) : ''} · ×${x.qty} · $${L.fmt(x.price)}</div>
+      <div class="m">${x.kind === 'set' ? '<b class="ek">EDIT</b> ' : ''}${esc(x.cond || x.condName)}${x.finish && x.finish !== 'Normal' ? ' · ' + esc(x.finish) : ''} · ×${x.qty} · $${L.fmt(x.price)}</div>
       ${x.msg ? `<div class="msg ${cls}">${esc(x.msg)}</div>` : ''}</div>${act}`;
   }
 
@@ -954,7 +1078,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     document.documentElement.style.overflow = 'hidden';
     // Stop the portal underneath from painting at all while we're on top (it's a heavy page).
     if (document.body) { document.body.dataset.tqaVis = document.body.style.visibility || ''; document.body.style.visibility = 'hidden'; }
-    $('q').focus();
+    if (state.s.tab === 'inv') inv.onShow(); else $('q').focus();
     loadSets(state.s.cat).then(() => { if (setUI.open) renderSetList(); });
     if (state.s.setId && !state.pool && !state.loadingSet) refreshPool();
   }
@@ -977,7 +1101,13 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   $('gear').addEventListener('click', () => {
     const el = $('settings');
     el.hidden = !el.hidden;
-    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond;
+    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('nh').value = state.s.nightHour;
+  });
+  $('nh').addEventListener('change', (e) => {
+    const h = parseInt(e.target.value, 10);
+    state.s.nightHour = h >= 0 && h <= 23 ? h : 6;
+    e.target.value = state.s.nightHour;
+    saveSettings(); renderQueue();
   });
   $('ps').addEventListener('change', (e) => { state.s.priceSource = e.target.value; saveSettings(); });
   $('pm').addEventListener('change', (e) => { state.s.priceMult = Math.max(1, Math.min(500, parseFloat(e.target.value) || 100)); e.target.value = state.s.priceMult; saveSettings(); });
@@ -1094,10 +1224,17 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     if (e.key === 'Escape' && state.open) {
       if (!$('settings').hidden) { $('settings').hidden = true; return; }
       closeApp();
-    } else if (e.altKey && e.code === 'KeyG' && !e.ctrlKey && !e.metaKey) {
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyG') {
       e.preventDefault();
-      setView(state.s.view === 'grid' ? 'list' : 'grid');
+      if (state.s.tab === 'add') setView(state.s.view === 'grid' ? 'list' : 'grid');
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyA') {
+      e.preventDefault(); setTab('add');
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyI') {
+      e.preventDefault(); setTab('inv');
     }
+  });
+  $('tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tab]'); if (b) setTab(b.dataset.tab);
   });
   $('viewseg').addEventListener('click', (e) => {
     const b = e.target.closest('[data-view]'); if (!b) return;
@@ -1111,6 +1248,24 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     if (state.unloadWarn) { e.preventDefault(); e.returnValue = 'Some cards are still saving.'; }
   });
 
+  /* ------------------------------------------------------------------ inventory tab (see inventory.js) */
+  const inv = globalThis.TQA_INV.create({
+    root, mount: $('invview'), $, L, state, store, esc, img, toast, URLS, uid,
+    postJSON, loadManage, fetchOwned, metaCache, manageHooks, queueListeners,
+    enqueue, getTonight: () => tonight, saveSettings,
+  });
+  function syncTab() {
+    root.querySelector('.shell').dataset.tab = state.s.tab;
+    root.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.s.tab));
+  }
+  function setTab(t) {
+    if (t !== 'add' && t !== 'inv') return;
+    state.s.tab = t;
+    saveSettings();
+    syncTab();
+    if (t === 'inv') inv.onShow(); else $('q').focus();
+  }
+
   /* ------------------------------------------------------------------ boot */
   (async function init() {
     const saved = await store.get('settings', {});
@@ -1120,8 +1275,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const fin = await store.get('finishes', {});
     for (const [k, v] of Object.entries(fin)) if (Array.isArray(v)) finKnown.set(Number(k), v);
     document.documentElement.appendChild(host);
+    recomputeTonight();
     renderHeader();
     syncView();
+    syncTab();
+    await inv.load();
     renderResults();
     renderEntry();
     renderQueue();
@@ -1130,5 +1288,5 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   })();
 
   // handy for debugging from the console
-  window.__tqa = { state, openApp, closeApp };
+  window.__tqa = { state, openApp, closeApp, inv, setTab, owned };
 })();

@@ -196,9 +196,108 @@
     return { code: first + letter, kind: 'x', title: n, rank: 3 };
   }
 
+  /** Start of "tonight": the most recent `hour`:00 local time (default 6 AM), as epoch ms. */
+  function tonightStart(hour, now) {
+    const h = Number.isFinite(Number(hour)) ? Number(hour) : 6;
+    const t = new Date(now == null ? Date.now() : now);
+    const d = new Date(t);
+    d.setHours(h, 0, 0, 0);
+    if (d.getTime() > t.getTime()) d.setDate(d.getDate() - 1);
+    return d.getTime();
+  }
+
+  /** Quantities this tool added since `cutoff` (live, verified adds only; edits and dry runs don't count). */
+  function tonightMaps(queue, cutoff) {
+    const byProduct = new Map(), bySku = new Map();
+    for (const x of queue) {
+      if (x.status !== 'done' || x.kind === 'set' || !(x.t >= cutoff)) continue;
+      byProduct.set(x.productId, (byProduct.get(x.productId) || 0) + x.qty);
+      bySku.set(x.sku, (bySku.get(x.sku) || 0) + x.qty);
+    }
+    return { byProduct, bySku };
+  }
+
+  /** What you own, split into "added tonight" and "was already listed before tonight". */
+  function splitOwn(total, tonight) {
+    const t = Math.max(0, total || 0);
+    const tn = Math.min(t, Math.max(0, tonight || 0));
+    return { total: t, tn, pre: t - tn };
+  }
+
+  /* ---- inventory helpers ---- */
+  const deltaPct = (price, ref) => (price > 0 && ref > 0 ? (price - ref) / ref : null);
+  const refPrice = (r) => (r.market > 0 ? r.market : r.low > 0 ? r.low : 0);
+
+  /** One row per listed SKU from cached inventory items. */
+  function invRows(items, minQty) {
+    const min = minQty == null ? 1 : minQty;
+    const out = [];
+    for (const it of items) {
+      for (const r of it.rows) {
+        if (!((r.qty || 0) >= min)) continue;
+        out.push({ key: r.sku, pid: it.id, n: it.n, s: it.s, r: it.r, num: it.num, line: it.line, sku: r.sku, cond: r.cond, finish: r.finish, name: r.name, qty: r.qty || 0, price: r.price, market: r.market, low: r.low, last: r.last });
+      }
+    }
+    return out;
+  }
+
+  const SORTS = {
+    name: (a, b) => naturalCompare(a.n, b.n) || naturalCompare(a.num, b.num),
+    set: (a, b) => naturalCompare(a.s, b.s) || naturalCompare(numKey(a.num), numKey(b.num)) || naturalCompare(a.n, b.n),
+    priceDesc: (a, b) => (b.price || 0) - (a.price || 0),
+    priceAsc: (a, b) => (a.price || 0) - (b.price || 0),
+    qtyDesc: (a, b) => b.qty - a.qty || naturalCompare(a.n, b.n),
+    valueDesc: (a, b) => b.qty * (b.price || 0) - a.qty * (a.price || 0),
+    over: (a, b) => (deltaPct(b.price, refPrice(b)) ?? -9) - (deltaPct(a.price, refPrice(a)) ?? -9),
+    under: (a, b) => (deltaPct(a.price, refPrice(a)) ?? 9) - (deltaPct(b.price, refPrice(b)) ?? 9),
+  };
+
+  /** f: {q, conds:Set, finish, line, scope:'all'|'tonight'|'before', tn:Map(sku->qty tonight)} */
+  function invQuery(rows, f, sort) {
+    const toks = String(f.q || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const tn = f.tn || new Map();
+    const out = rows.filter((r) => {
+      if (f.conds && f.conds.size && !f.conds.has(r.cond)) return false;
+      if (f.finish && r.finish !== f.finish) return false;
+      if (f.line && r.line !== f.line) return false;
+      if (f.scope && f.scope !== 'all') {
+        const t = Math.min(r.qty, tn.get(r.sku) || 0);
+        if (f.scope === 'tonight' && !(t > 0)) return false;
+        if (f.scope === 'before' && !(r.qty - t > 0)) return false;
+      }
+      if (toks.length) {
+        const hay = (r.n + ' ' + r.s + ' ' + (r.num || '') + ' ' + (r.r || '') + ' ' + (r.finish || '')).toLowerCase();
+        const nk = numKey(r.num);
+        for (const t of toks) if (!(hay.includes(t) || (nk && stripZeros(t) === nk))) return false;
+      }
+      return true;
+    });
+    out.sort(SORTS[sort] || SORTS.name);
+    return out;
+  }
+
+  function invStats(rows) {
+    let cards = 0, value = 0, market = 0;
+    const pids = new Set();
+    for (const r of rows) {
+      cards += r.qty;
+      value += r.qty * (r.price || 0);
+      market += r.qty * refPrice(r);
+      pids.add(r.pid);
+    }
+    return { listings: rows.length, products: pids.size, cards, value, market };
+  }
+
+  /** New price for a row: a % of market (or lowest), never below `min`. null if there is nothing to base it on. */
+  function repriceTo(row, mode, pct, min) {
+    const base = mode === 'lowest' ? (row.low > 0 ? row.low : row.market) : row.market > 0 ? row.market : row.low;
+    if (!(base > 0)) return null;
+    return +Math.max((base * pct) / 100, min || 0.01).toFixed(2);
+  }
+
   const fmt = (n) => (typeof n === 'number' && isFinite(n) ? n.toFixed(2) : '—');
 
-  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, fmt };
+  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, tonightStart, tonightMaps, splitOwn, deltaPct, refPrice, invRows, invQuery, invStats, repriceTo, SORTS, fmt };
   root.TQA_LIB = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
