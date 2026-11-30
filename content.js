@@ -1,0 +1,1134 @@
+/* TCGplayer Quick Add - overlay UI. Runs on store.tcgplayer.com/admin/*  (Alt+Q to open). */
+(() => {
+  'use strict';
+  if (window.__tqaLoaded) return;
+  window.__tqaLoaded = true;
+  const L = globalThis.TQA_LIB;
+
+  /* ------------------------------------------------------------------ constants */
+  const GAMES = [
+    { id: 3, name: 'Pokémon' },
+    { id: 85, name: 'Pokémon Japan' },
+    { id: 1, name: 'Magic' },
+    { id: 2, name: 'Yu-Gi-Oh!' },
+    { id: 68, name: 'One Piece' },
+    { id: 71, name: 'Lorcana' },
+  ];
+  const URLS = {
+    search: '/admin/product/searchcatalog',
+    sets: '/admin/catalog/sets',
+    manage: (id) => `/admin/product/manage/${id}`,
+    save: '/admin/product/updateinventory',
+  };
+  const DEFAULTS = {
+    dryRun: true, // first run is always safe
+    cat: 3,
+    setId: 0,
+    setName: '',
+    priceSource: 'market', // market | lowest | none
+    priceMult: 100,
+    minPrice: 0.01,
+    defaultCond: 'NM',
+    view: 'grid', // grid | list
+    recents: {}, // { [cat]: [{id,name}] }
+  };
+  const img = (id, w) => `https://tcgplayer-cdn.tcgplayer.com/product/${id}_${w}w.jpg`;
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => Math.random().toString(36).slice(2, 10);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /* ------------------------------------------------------------------ storage */
+  const store = {
+    async get(k, d) {
+      try {
+        if (globalThis.chrome?.storage?.local) {
+          const r = await chrome.storage.local.get(k);
+          return r[k] ?? d;
+        }
+      } catch (e) { /* fall through */ }
+      try { const v = localStorage.getItem('tqa:' + k); return v ? JSON.parse(v) : d; } catch (e) { return d; }
+    },
+    async set(k, v) {
+      try { if (globalThis.chrome?.storage?.local) { await chrome.storage.local.set({ [k]: v }); return; } } catch (e) { /* fall through */ }
+      try { localStorage.setItem('tqa:' + k, JSON.stringify(v)); } catch (e) { /* ignore */ }
+    },
+  };
+
+  /* ------------------------------------------------------------------ state */
+  const state = {
+    open: false,
+    s: { ...DEFAULTS },
+    sets: [], // [{id,name}] for current game
+    setsFor: null,
+    pool: null, // products of selected set (null = global search mode)
+    loadingSet: false,
+    results: [], // current visible results
+    active: 0,
+    q: '',
+    globalBusy: false,
+    searchErr: '',
+    sel: null, // selected card + entry form
+    queue: [],
+    unloadWarn: false,
+  };
+  const setCache = new Map(); // `${cat}:${set}` -> products
+  const manageCache = new Map(); // productId -> {t, p}
+
+  /* ------------------------------------------------------------------ network */
+  class SessionError extends Error {
+    constructor() { super('Session expired — reload the portal and sign in again.'); }
+  }
+  async function postJSON(url, body, signal) {
+    const r = await fetch(url + '?r=' + Math.floor(Math.random() * 1e8), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify(body),
+      credentials: 'same-origin',
+      signal,
+    });
+    if (!r.ok) throw new Error('TCGplayer answered ' + r.status);
+    if (!(r.headers.get('content-type') || '').includes('json')) throw new SessionError();
+    return r.json();
+  }
+  const compact = (p) => ({ id: p.ProductId, n: p.ProductName, s: p.SetName, r: p.Rarity, num: p.Number, own: p.Quantity || 0 });
+
+  async function loadSets(cat) {
+    if (state.setsFor === cat && state.sets.length) return;
+    try {
+      const r = await fetch(URLS.sets + '?categoryId=' + cat, { credentials: 'same-origin' });
+      const j = await r.json();
+      if (state.s.cat !== cat) return;
+      state.sets = j.filter((x) => x.Value !== '0').map((x) => ({ id: Number(x.Value), name: x.Text }));
+      state.setsFor = cat;
+    } catch (e) {
+      state.sets = [];
+    }
+  }
+
+  async function loadSetProducts(cat, setId) {
+    const key = cat + ':' + setId;
+    if (setCache.has(key)) return setCache.get(key);
+    const all = [];
+    for (let page = 1; page < 30; page++) {
+      const j = await postJSON(URLS.search, {
+        SearchOptions: { SearchValue: '', CategoryId: cat, SetNameId: setId, ItemsPerPage: 1000, CurrentPageIndex: page, PageIndex: page, OnlyMyInventory: false },
+      });
+      const prods = j.Products || [];
+      all.push(...prods.map(compact));
+      if (!prods.length || all.length >= j.TotalResults) break;
+    }
+    const sorted = L.sortByNumber(all);
+    setCache.set(key, sorted);
+    return sorted;
+  }
+
+  let globalCtl = null;
+  async function globalSearch(q) {
+    if (globalCtl) globalCtl.abort();
+    globalCtl = new AbortController();
+    const j = await postJSON(
+      URLS.search,
+      { SearchOptions: { SearchValue: q, CategoryId: state.s.cat, SetNameId: 0, ItemsPerPage: 40, CurrentPageIndex: 1, PageIndex: 1, OnlyMyInventory: false } },
+      globalCtl.signal
+    );
+    return (j.Products || []).map(compact);
+  }
+
+  function loadManage(id, { fresh = false, maxAge = 45000 } = {}) {
+    const c = manageCache.get(id);
+    if (!fresh && c && Date.now() - c.t < maxAge) return c.p;
+    const p = fetch(URLS.manage(id), { credentials: 'same-origin' }).then(async (r) => {
+      if (!r.ok) throw new Error('TCGplayer answered ' + r.status);
+      if (/\/login|\/oauth/i.test(r.url)) throw new SessionError();
+      const rows = L.parseManage(await r.text());
+      if (!rows || !rows.length) throw new Error('Could not read this product’s listing options.');
+      noteFinishes(id, rows); // every manage read teaches us which printings this card has
+      return { rows };
+    });
+    manageCache.set(id, { t: Date.now(), p });
+    if (manageCache.size > 300) manageCache.delete(manageCache.keys().next().value);
+    p.catch(() => manageCache.delete(id));
+    return p;
+  }
+
+  /* ------------------------------------------------------------------ save worker */
+  // Up to 3 saves at once, but never two for the same card (quantities are read-then-written).
+  let active = 0;
+  const busy = new Set();
+  function pump() {
+    while (active < 3) {
+      const it = state.queue.slice().reverse().find((x) => x.status === 'pending' && !busy.has(x.productId));
+      if (!it) break;
+      active++; busy.add(it.productId); it.status = 'saving';
+      saveItem(it).finally(() => { active--; busy.delete(it.productId); pump(); });
+    }
+  }
+
+  async function saveItem(it) {
+    it.status = 'saving'; it.msg = ''; renderQueue();
+    try {
+      // Read your current quantity right before writing (cache only if it is a few seconds old).
+      const { rows } = await loadManage(it.productId, { maxAge: 15000 });
+      const row = rows.find((r) => r.sku === it.sku);
+      if (!row) throw new Error('That condition is no longer offered for this card.');
+      const existing = row.qty || 0;
+      const newQty = existing + it.qty;
+      it.expectQty = newQty;
+      it.before = existing;
+      if (state.s.dryRun) {
+        console.log('[Quick Add] dry run — would POST', URLS.save, L.buildPayload(row, newQty, it.price));
+        it.status = 'dry';
+        it.msg = existing ? `Would make it ×${newQty} (you have ×${existing})` : `Would list ×${newQty}`;
+      } else {
+        const body = L.param(L.buildPayload(row, newQty, it.price));
+        it.sent = true;
+        const res = await fetch(URLS.save, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+          body,
+          credentials: 'same-origin',
+        });
+        if (!res.ok) throw new Error('TCGplayer answered ' + res.status);
+        if (/\/login|\/oauth/i.test(res.url)) throw new SessionError();
+        await verifyItem(it);
+      }
+    } catch (e) {
+      it.status = 'error';
+      it.msg = it.sent ? `${e.message} — not sure it saved. Recheck before retrying.` : e.message;
+    }
+    renderQueue();
+    persistLog();
+  }
+
+  async function verifyItem(it) {
+    const { rows } = await loadManage(it.productId, { fresh: true });
+    const r = rows.find((x) => x.sku === it.sku);
+    const okQty = r && (r.qty || 0) === it.expectQty;
+    const okPrice = r && Math.abs((r.price || 0) - it.price) < 0.005;
+    if (okQty && okPrice) {
+      it.status = 'done';
+      it.msg = `Saved ×${it.expectQty}`;
+    } else {
+      it.status = 'error';
+      it.msg = `Sent, but TCGplayer shows ×${r ? r.qty ?? 0 : '?'} at $${r ? L.fmt(r.price) : '?'} — check it.`;
+    }
+  }
+
+  async function persistLog() {
+    const keep = state.queue.filter((x) => x.status === 'done' || x.status === 'dry').slice(0, 150);
+    await store.set('log', keep);
+  }
+
+  /* ------------------------------------------------------------------ DOM scaffold */
+  const host = document.createElement('div');
+  host.id = 'tqa-host';
+  host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483646;pointer-events:none;';
+  const root = host.attachShadow({ mode: 'open' });
+
+  const CSS = `
+:host{all:initial}
+*{box-sizing:border-box}
+.app,.launcher{--bg:#090b10;--panel:#10131a;--panel2:#161a23;--line:rgba(255,255,255,.075);--text:#e9ecf4;--mute:#8a93a8;--dim:#5d6578;--acc:#8b7cff;--acc2:#52c7f0;--ok:#3ddc97;--warn:#ffb454;--err:#ff6b7a;
+  font:14px/1.45 ui-sans-serif,system-ui,"Segoe UI Variable","Segoe UI",Roboto,sans-serif;color:var(--text);-webkit-font-smoothing:antialiased}
+.launcher{position:fixed;right:20px;bottom:20px;pointer-events:auto;display:flex;gap:8px;align-items:center;padding:10px 14px;border-radius:999px;background:linear-gradient(135deg,#1b1f2b,#12151d);border:1px solid var(--line);color:var(--text);cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,.45);font-weight:600;transition:transform .15s,box-shadow .15s}
+.launcher:hover{transform:translateY(-2px);box-shadow:0 14px 36px rgba(0,0,0,.55)}
+.launcher kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:rgba(255,255,255,.06);border:1px solid var(--line);padding:1px 6px;border-radius:6px}
+.bolt{width:8px;height:8px;border-radius:50%;background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 0 12px var(--acc)}
+.app{position:fixed;inset:0;display:none;pointer-events:auto}
+.app[data-open="true"]{display:block}
+.scrim{position:absolute;inset:0;background:radial-gradient(1200px 700px at 70% -10%,rgba(139,124,255,.14),transparent 60%),#07080c}
+.shell{position:absolute;inset:0;margin:auto;width:min(1360px,97vw);height:min(860px,94vh);display:flex;flex-direction:column;background:linear-gradient(180deg,#0f121a,#0a0c12);border:1px solid var(--line);border-radius:20px;box-shadow:0 40px 120px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.04);overflow:hidden;animation:pop .2s cubic-bezier(.2,.9,.3,1.1)}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.985)}to{opacity:1;transform:none}}
+header{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line);background:rgba(255,255,255,.015)}
+.brand{display:flex;gap:9px;align-items:center;font-weight:700;letter-spacing:.2px;margin-right:6px}
+.brand .bolt{width:10px;height:10px}
+select,input,button{font:inherit;color:inherit}
+select,.setq{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:8px 11px;color:var(--text);outline:none;transition:border-color .15s,box-shadow .15s}
+select:focus,.setq:focus,input.txt:focus{border-color:rgba(139,124,255,.7);box-shadow:0 0 0 3px rgba(139,124,255,.18)}
+.setwrap{position:relative;width:min(320px,34vw)}
+.setq{width:100%}
+.pop{position:absolute;z-index:20;left:0;right:0;top:calc(100% + 6px);max-height:340px;overflow:auto;background:#141824;border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 20px 50px rgba(0,0,0,.6)}
+.pop .opt{padding:7px 10px;border-radius:8px;cursor:pointer;display:flex;justify-content:space-between;gap:10px}
+.pop .opt.on,.pop .opt:hover{background:rgba(139,124,255,.16)}
+.pop .sec{padding:6px 10px 2px;font-size:11px;letter-spacing:.8px;text-transform:uppercase;color:var(--dim)}
+.spacer{flex:1}
+.mode{border:1px solid var(--line);border-radius:999px;padding:7px 13px;font-weight:700;font-size:12px;letter-spacing:.6px;cursor:pointer;background:var(--panel2);display:flex;gap:8px;align-items:center;transition:background-color .15s,border-color .15s,color .15s}
+.mode i{width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 10px var(--warn)}
+.mode.live{color:#fff;background:rgba(61,220,151,.14);border-color:rgba(61,220,151,.45)}
+.mode.live i{background:var(--ok);box-shadow:0 0 10px var(--ok)}
+.mode.arm{background:rgba(255,107,122,.16);border-color:rgba(255,107,122,.5);color:#ffd5da}
+.iconbtn{width:34px;height:34px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);cursor:pointer;color:var(--mute);display:grid;place-items:center;transition:background-color .15s,border-color .15s,color .15s}
+.iconbtn:hover{color:var(--text);background:#1d2230}
+main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(300px,1.05fr) minmax(340px,1.05fr) minmax(280px,.85fr)}
+.col{min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line)}
+.col:last-child{border-right:0}
+.col.queue{background:rgba(255,255,255,.012)}
+.searchbox{padding:16px 16px 10px;display:flex;gap:10px;align-items:center}
+.searchbox .txt{flex:1;min-width:0}
+.seg{display:flex;flex:none;background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:3px;gap:2px}
+.seg button{width:36px;height:36px;border:0;border-radius:8px;background:transparent;color:var(--dim);cursor:pointer;display:grid;place-items:center;transition:background-color .12s,color .12s}
+.seg button:hover{color:var(--text)}
+.seg button.on{background:rgba(139,124,255,.26);color:#fff}
+.seg svg{width:17px;height:17px;fill:currentColor}
+input.txt{width:100%;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;font-size:16px;outline:none;color:var(--text);transition:border-color .15s,box-shadow .15s}
+input.txt::placeholder{color:var(--dim)}
+.results{flex:1;overflow:auto;padding:6px 12px 12px;position:relative}
+.res{display:flex;cursor:pointer;border:1px solid transparent;border-radius:12px;contain:layout paint style}
+.res:hover{background:rgba(255,255,255,.035)}
+.res.on{background:linear-gradient(90deg,rgba(139,124,255,.2),rgba(82,199,240,.07));border-color:rgba(139,124,255,.55)}
+.art2{position:relative;flex:none;overflow:hidden;border-radius:6px;background:#1a1e29}
+.art2 img{width:100%;height:100%;object-fit:cover;display:block}
+.own2{position:absolute;right:4px;top:4px;font:800 10.5px/1 ui-sans-serif,system-ui,sans-serif;color:#04222e;background:var(--acc2);padding:3px 6px;border-radius:999px;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.res .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.res .m{color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.res .grow{min-width:0}
+.fin{display:flex;gap:4px;flex:none}
+.fb{min-width:19px;height:19px;padding:0 5px;border-radius:6px;font:800 10.5px/19px ui-sans-serif,system-ui,sans-serif;text-align:center;letter-spacing:.3px}
+.fb.n,.fb.x{background:rgba(255,255,255,.09);color:#cfd5e3;box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+.fb.h{background:linear-gradient(135deg,#ffe9a8,#ffb454);color:#2c1b00}
+.fb.r{background:linear-gradient(135deg,#8be6ff,#6f8cff);color:#061331}
+.fb.ld{background:rgba(255,255,255,.05);color:transparent;box-shadow:none}
+.results.list .res{align-items:center;gap:14px;padding:0 12px;height:84px;margin-bottom:2px}
+.results.list .art2{width:48px;height:67px}
+.results.list .grow{flex:1}
+.results.list .t{font-size:15px}
+.results.list .m{font-size:13px;margin-top:1px}
+.results.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px;align-content:start}
+.results.grid>:not(.res){grid-column:1/-1}
+.results.grid .res{flex-direction:column;gap:7px;padding:7px;content-visibility:auto;contain-intrinsic-size:auto 128px auto var(--th,240px)}
+.results.grid .art2{width:100%;aspect-ratio:5/7;border-radius:7px;box-shadow:0 8px 22px rgba(0,0,0,.45)}
+.results.grid .t{font-size:12.5px}
+.results.grid .m{font-size:11px}
+.results.grid .fin{gap:3px}
+.shell.v-grid main{grid-template-columns:minmax(440px,1.45fr) minmax(340px,1fr) minmax(270px,.8fr)}
+.badge{font-size:11px;font-weight:700;color:var(--acc2);background:rgba(82,199,240,.12);border:1px solid rgba(82,199,240,.3);padding:2px 8px;border-radius:999px;flex:none}
+.empty{display:grid;place-items:center;text-align:center;color:var(--dim);padding:40px 24px;flex:1}
+.empty b{display:block;color:var(--mute);font-size:15px;margin-bottom:6px}
+.hint{padding:9px 16px;border-top:1px solid var(--line);color:var(--dim);font-size:12px;display:flex;gap:14px;flex-wrap:wrap}
+kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:rgba(255,255,255,.06);border:1px solid var(--line);padding:1px 6px;border-radius:6px}
+.entry{padding:18px;overflow:auto}
+.head{display:flex;gap:16px}
+.art{width:150px;flex:none;border-radius:10px;overflow:hidden;background:#171b26;aspect-ratio:5/7;box-shadow:0 14px 40px rgba(0,0,0,.5)}
+.art img{width:100%;height:100%;object-fit:cover;display:block}
+.meta h2{margin:0 0 4px;font-size:20px;line-height:1.2}
+.meta p{margin:0;color:var(--mute)}
+.own{margin-top:10px;display:inline-block;font-size:12.5px;color:var(--warn);background:rgba(255,180,84,.1);border:1px solid rgba(255,180,84,.28);padding:3px 9px;border-radius:8px}
+.lbl{margin:18px 0 8px;font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim);display:flex;justify-content:space-between}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);background:var(--panel2);border-radius:11px;padding:8px 12px;cursor:pointer;min-width:62px;text-align:center;transition:background-color .12s,border-color .12s,color .12s;position:relative}
+.chip:hover{border-color:rgba(255,255,255,.18)}
+.chip b{display:block;font-size:14px}
+.chip small{display:block;color:var(--mute);font-size:11.5px}
+.chip .k{position:absolute;top:3px;right:6px;font-size:9.5px;color:var(--dim)}
+.chip.on{background:linear-gradient(180deg,rgba(139,124,255,.28),rgba(139,124,255,.12));border-color:rgba(139,124,255,.8);box-shadow:0 0 0 3px rgba(139,124,255,.14)}
+.chip.off{opacity:.3;pointer-events:none}
+.fields{display:grid;grid-template-columns:96px 1fr;gap:12px}
+.fld label{display:block;font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--dim);margin:0 0 6px}
+.fld.bad input{border-color:var(--err);box-shadow:0 0 0 3px rgba(255,107,122,.2);animation:shake .25s}
+@keyframes shake{25%{transform:translateX(-4px)}75%{transform:translateX(4px)}}
+.money{position:relative}
+.money span{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--mute);font-size:16px}
+.money input{padding-left:28px}
+.quick{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.pill{border:1px solid var(--line);background:var(--panel2);border-radius:999px;padding:5px 11px;font-size:12.5px;color:var(--mute);cursor:pointer;transition:background-color .12s,border-color .12s,color .12s}
+.pill:hover{color:var(--text);border-color:rgba(255,255,255,.2)}
+.pill b{color:var(--text);font-weight:600}
+.warnline{margin-top:12px;color:var(--warn);font-size:13px;min-height:19px}
+.add{margin-top:14px;width:100%;border:0;border-radius:13px;padding:13px;font-weight:700;font-size:15px;color:#0b0c12;cursor:pointer;background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 10px 28px rgba(139,124,255,.32);transition:transform .12s,filter .12s}
+.add:hover{filter:brightness(1.08)}
+.add:active{transform:scale(.99)}
+.add kbd{background:rgba(0,0,0,.18);border-color:rgba(0,0,0,.2);color:#0b0c12;margin-left:6px}
+.keys{margin-top:12px;color:var(--dim);font-size:12px;display:flex;gap:12px;flex-wrap:wrap}
+.sk{border-radius:10px;background:linear-gradient(90deg,#171b26 25%,#202638 50%,#171b26 75%);background-size:200% 100%;animation:sh 1.2s infinite linear}
+@keyframes sh{to{background-position:-200% 0}}
+.qhead{padding:16px 16px 10px;display:flex;justify-content:space-between;align-items:baseline}
+.qhead h3{margin:0;font-size:14px}
+.qhead small{color:var(--mute)}
+.stats{padding:0 16px 10px;display:flex;gap:8px;flex-wrap:wrap}
+.stat{font-size:12px;color:var(--mute);background:var(--panel2);border:1px solid var(--line);padding:3px 9px;border-radius:999px}
+.stat b{color:var(--text)}
+.qlist{flex:1;overflow:auto;padding:0 10px 10px}
+.qi{display:flex;gap:10px;align-items:center;padding:9px 10px;border-radius:12px;border:1px solid var(--line);background:var(--panel);margin-bottom:8px;animation:slide .2s ease}
+@keyframes slide{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.qi img{width:32px;height:44px;border-radius:4px;object-fit:cover;flex:none;background:#1a1e29}
+.qi .grow{flex:1;min-width:0}
+.qi .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13.5px}
+.qi .m{color:var(--mute);font-size:12px}
+.qi .msg{font-size:12px;margin-top:2px}
+.st{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;flex:none;font-size:12px;font-weight:800}
+.st.pending{border:2px solid var(--dim);animation:pulse 1.2s infinite}
+.st.saving{border:2px solid var(--acc2);border-top-color:transparent;animation:spin .7s infinite linear}
+.st.done{background:rgba(61,220,151,.18);color:var(--ok)}
+.st.dry{background:rgba(255,180,84,.16);color:var(--warn)}
+.st.error{background:rgba(255,107,122,.18);color:var(--err)}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{opacity:.35}}
+.qi.error{border-color:rgba(255,107,122,.4)}
+.qi .msg.e{color:var(--err)} .qi .msg.o{color:var(--ok)} .qi .msg.w{color:var(--warn)}
+.mini{border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:4px 9px;font-size:12px;cursor:pointer;color:var(--text)}
+.mini:hover{border-color:rgba(255,255,255,.25)}
+.toast{position:absolute;left:50%;bottom:22px;transform:translate(-50%,16px);opacity:0;background:#1c2130;border:1px solid var(--line);padding:10px 16px;border-radius:12px;box-shadow:0 14px 40px rgba(0,0,0,.5);transition:opacity .2s,transform .2s;pointer-events:none;max-width:80%}
+.toast.show{opacity:1;transform:translate(-50%,0)}
+.settings{position:absolute;right:18px;top:62px;z-index:30;width:300px;background:#141824;border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.settings h4{margin:0 0 10px;font-size:13px}
+.settings .row{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:9px 0;color:var(--mute);font-size:13px}
+.settings input{width:90px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 8px;outline:none}
+.settings select{padding:6px 8px}
+.err{color:var(--err);padding:14px 18px}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:rgba(255,255,255,.1);border-radius:10px;border:2px solid transparent;background-clip:content-box}
+@media (max-width:1000px){main,.shell.v-grid main{grid-template-columns:1fr;overflow:auto}.col{border-right:0;border-bottom:1px solid var(--line);min-height:380px}}
+`;
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(CSS);
+    root.adoptedStyleSheets = [sheet];
+  } catch (e) {
+    const st = document.createElement('style');
+    st.textContent = CSS;
+    root.appendChild(st);
+  }
+
+  const wrap = document.createElement('div');
+  wrap.innerHTML = `
+<button class="launcher" id="launcher" type="button"><span class="bolt"></span>Quick Add <kbd>Alt+Q</kbd></button>
+<div class="app" id="app" data-open="false">
+  <div class="scrim" id="scrim"></div>
+  <div class="shell" role="dialog" aria-label="TCGplayer Quick Add">
+    <header>
+      <div class="brand"><span class="bolt"></span>Quick Add</div>
+      <select id="game" aria-label="Game"></select>
+      <div class="setwrap">
+        <input class="setq" id="setq" placeholder="All sets — type to pick a set" autocomplete="off" spellcheck="false">
+        <div class="pop" id="setlist" hidden></div>
+      </div>
+      <div class="spacer"></div>
+      <button class="mode" id="mode" type="button"></button>
+      <button class="iconbtn" id="gear" type="button" title="Pricing rules">⚙</button>
+      <button class="iconbtn" id="close" type="button" title="Close (Esc)">✕</button>
+    </header>
+    <main>
+      <section class="col">
+        <div class="searchbox"><input class="txt" id="q" placeholder="Name or number…" autocomplete="off" spellcheck="false">
+          <div class="seg" id="viewseg" role="group" aria-label="View">
+            <button type="button" data-view="grid" title="Grid (Alt+G)"><svg viewBox="0 0 16 16"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2"/></svg></button>
+            <button type="button" data-view="list" title="List (Alt+G)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="2.4" rx="1.1"/><rect x="1.5" y="6.8" width="13" height="2.4" rx="1.1"/><rect x="1.5" y="11.1" width="13" height="2.4" rx="1.1"/></svg></button>
+          </div></div>
+        <div class="results" id="results"></div>
+        <div class="hint"><span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> move</span><span><kbd>Enter</kbd> pick</span><span><kbd>Alt+G</kbd> grid / list</span><span><kbd>Esc</kbd> close</span></div>
+      </section>
+      <section class="col entry" id="entry"></section>
+      <section class="col queue">
+        <div class="qhead"><h3>This session</h3><small id="qtotal"></small></div>
+        <div class="stats" id="stats"></div>
+        <div class="qlist" id="qlist"></div>
+      </section>
+    </main>
+    <div class="settings" id="settings" hidden>
+      <h4>Pricing rules</h4>
+      <div class="row">Start price from<select id="ps"><option value="market">Market price</option><option value="lowest">Lowest listing</option><option value="none">Blank</option></select></div>
+      <div class="row">Percent of that<input id="pm" inputmode="numeric"></div>
+      <div class="row">Never below $<input id="pmin" inputmode="decimal"></div>
+      <div class="row">Default condition<select id="dc"><option>NM</option><option>LP</option><option>MP</option><option>HP</option><option>DMG</option></select></div>
+    </div>
+    <div class="toast" id="toast"></div>
+  </div>
+</div>`;
+  root.append(...wrap.childNodes);
+  const $ = (id) => root.getElementById(id);
+
+  /* ------------------------------------------------------------------ helpers */
+  let toastT;
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastT);
+    toastT = setTimeout(() => t.classList.remove('show'), 2200);
+  }
+  function saveSettings() { store.set('settings', state.s); }
+
+  /* ------------------------------------------------------------------ header: game, set, mode */
+  function renderHeader() {
+    $('game').innerHTML = GAMES.map((g) => `<option value="${g.id}" ${g.id === state.s.cat ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
+    $('setq').value = state.s.setName || '';
+    renderMode();
+  }
+  let armTimer;
+  function renderMode(arm) {
+    const b = $('mode');
+    b.className = 'mode' + (state.s.dryRun ? '' : ' live') + (arm ? ' arm' : '');
+    b.innerHTML = arm
+      ? '<i></i>Click again to go LIVE'
+      : state.s.dryRun
+      ? '<i></i>DRY RUN · nothing is sent'
+      : '<i></i>LIVE · saving to TCGplayer';
+  }
+  function toggleMode() {
+    if (!state.s.dryRun) { state.s.dryRun = true; saveSettings(); renderMode(); toast('Dry run: nothing will be sent'); return; }
+    if (!$('mode').classList.contains('arm')) {
+      renderMode(true);
+      armTimer = setTimeout(() => renderMode(false), 4000);
+      return;
+    }
+    clearTimeout(armTimer);
+    state.s.dryRun = false; saveSettings(); renderMode();
+    toast('LIVE: cards you add are saved to your TCGplayer inventory');
+  }
+
+  const setUI = { open: false, active: 0, items: [] };
+  function renderSetList() {
+    const q = $('setq').value.trim().toLowerCase();
+    const recents = (state.s.recents[state.s.cat] || []).filter((r) => !q || r.name.toLowerCase().includes(q));
+    const rest = state.sets.filter((s) => !q || s.name.toLowerCase().includes(q)).slice(0, 120);
+    // "All sets" only when nothing is typed, so Enter on a filtered list picks the first real match.
+    const items = [...(q ? [] : [{ id: 0, name: 'All sets', all: true }]), ...recents.map((r) => ({ ...r, rec: true })), ...rest];
+    setUI.items = items;
+    setUI.active = Math.max(0, Math.min(setUI.active, items.length - 1));
+    let html = '', lastSec = '';
+    items.forEach((it, i) => {
+      const sec = it.all ? '' : it.rec ? 'Recent' : 'All sets';
+      if (sec && sec !== lastSec) { html += `<div class="sec">${sec}</div>`; lastSec = sec; }
+      html += `<div class="opt ${i === setUI.active ? 'on' : ''}" data-i="${i}">${esc(it.name)}</div>`;
+    });
+    const el = $('setlist');
+    el.innerHTML = html || '<div class="sec">No sets match</div>';
+    el.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
+  }
+  function moveSetActive(d) {
+    if (!setUI.items.length) return;
+    const el = $('setlist');
+    el.querySelector('.opt.on')?.classList.remove('on');
+    setUI.active = Math.max(0, Math.min(setUI.items.length - 1, setUI.active + d));
+    const n = el.querySelector(`.opt[data-i="${setUI.active}"]`);
+    if (!n) return;
+    n.classList.add('on');
+    if (n.offsetTop < el.scrollTop + 4) el.scrollTop = Math.max(0, n.offsetTop - 28);
+    else if (n.offsetTop + n.offsetHeight > el.scrollTop + el.clientHeight) el.scrollTop = n.offsetTop + n.offsetHeight - el.clientHeight + 6;
+  }
+  function openSetList() { setUI.open = true; setUI.active = 0; $('setlist').hidden = false; renderSetList(); }
+  function closeSetList() { setUI.open = false; $('setlist').hidden = true; $('setq').value = state.s.setName || ''; }
+  async function chooseSet(it) {
+    state.s.setId = it.all ? 0 : it.id;
+    state.s.setName = it.all ? '' : it.name;
+    if (!it.all) {
+      const rec = (state.s.recents[state.s.cat] || []).filter((r) => r.id !== it.id);
+      rec.unshift({ id: it.id, name: it.name });
+      state.s.recents[state.s.cat] = rec.slice(0, 6);
+    }
+    saveSettings();
+    closeSetList();
+    $('q').value = ''; state.q = '';
+    await refreshPool();
+    $('q').focus();
+  }
+
+  async function refreshPool() {
+    const { cat, setId } = state.s;
+    state.active = 0;
+    if (!setId) { state.pool = null; state.results = []; state.searchErr = ''; renderResults(); return; }
+    state.loadingSet = true; state.searchErr = ''; renderResults();
+    try {
+      const pool = await loadSetProducts(cat, setId);
+      if (state.s.cat === cat && state.s.setId === setId) state.pool = pool;
+    } catch (e) {
+      state.searchErr = e.message; state.pool = null;
+    }
+    state.loadingSet = false;
+    runSearch();
+  }
+
+  /* ------------------------------------------------------------------ search + results */
+  let gTimer;
+  function runSearch() {
+    const q = state.q.trim();
+    if (state.pool) {
+      state.results = L.rankPool(state.pool, q, q ? 300 : 5000);
+      state.active = 0;
+      renderResults();
+      prefetchActive();
+      return;
+    }
+    clearTimeout(gTimer);
+    if (q.length < 2) { state.results = []; state.globalBusy = false; renderResults(); return; }
+    state.globalBusy = true; renderResults();
+    gTimer = setTimeout(async () => {
+      try {
+        const res = await globalSearch(q);
+        if (state.q.trim() !== q) return;
+        state.results = res; state.active = 0; state.searchErr = '';
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        state.searchErr = e.message; state.results = [];
+      }
+      state.globalBusy = false;
+      renderResults();
+      prefetchActive();
+    }, 170);
+  }
+
+  function renderResults() {
+    const el = $('results');
+    el.className = 'results ' + state.s.view;
+    io?.disconnect(); visibleIdx.clear();
+    if (state.searchErr) { el.innerHTML = `<div class="err">${esc(state.searchErr)}</div>`; return; }
+    if (state.loadingSet) { el.innerHTML = `<div class="empty"><div><b>Loading ${esc(state.s.setName)}…</b>One moment, then search is instant.</div></div>`; return; }
+    if (!state.pool && state.q.trim().length < 2) {
+      el.innerHTML = `<div class="empty"><div><b>Pick a set to go fastest</b>Choose a set above and the whole set loads once, so searching by name or number is instant. Or just type a name to search everything.</div></div>`;
+      return;
+    }
+    if (state.globalBusy && !state.results.length) { el.innerHTML = '<div style="padding:10px">' + '<div class="sk" style="height:64px;margin:6px 0"></div>'.repeat(5) + '</div>'; return; }
+    if (!state.results.length) { el.innerHTML = `<div class="empty"><div><b>No matches</b>Try a different name or number.</div></div>`; return; }
+    // Rows render in chunks; a keypress only touches two nodes. Works for both grid tiles and list rows.
+    state.shown = Math.min(state.results.length, Math.max(CHUNK, state.active + 1));
+    el.innerHTML = rowsHTML(0, state.shown);
+    el.scrollTop = 0;
+    state.activeEl = el.children[state.active] || null;
+    measureTile();
+    if (state.active > 0) scrollToActive();
+    resetObserver();
+    watchRows(0, state.shown);
+  }
+  // Off-screen grid tiles are skipped by the browser (content-visibility); tell it how tall a tile really is.
+  function measureTile() {
+    const el = $('results'), c = el.children[0];
+    if (state.s.view === 'grid' && c && c.classList.contains('res') && c.offsetHeight) el.style.setProperty('--th', c.offsetHeight + 'px');
+  }
+  window.addEventListener('resize', () => { if (state.open) measureTile(); }, { passive: true });
+  const CHUNK = 36;
+  let moreQueued = false;
+  const rowsHTML = (from, to) => {
+    const showSet = !state.pool;
+    let h = '';
+    for (let i = from; i < to; i++) {
+      const p = state.results[i];
+      h += `<div class="res${i === state.active ? ' on' : ''}" data-i="${i}" data-pid="${p.id}"><div class="art2"><img loading="lazy" decoding="async" src="${img(p.id, 200)}" alt="">${p.own > 0 ? `<span class="own2" title="You already list ×${p.own}">×${p.own}</span>` : ''}</div><div class="grow"><div class="t">${esc(p.n)}</div><div class="m">${esc(p.num ? '#' + p.num : '—')}${p.r ? ' · ' + esc(p.r) : ''}${showSet ? ' · ' + esc(p.s) : ''}</div></div><div class="fin">${badgesHTML(p.id)}</div></div>`;
+    }
+    return h;
+  };
+  function moreRows(upTo) {
+    const end = Math.min(state.results.length, Math.max(upTo, state.shown + CHUNK));
+    if (end <= state.shown) return;
+    const from = state.shown;
+    $('results').insertAdjacentHTML('beforeend', rowsHTML(from, end));
+    state.shown = end;
+    watchRows(from, end);
+  }
+  function scrollToActive() {
+    const el = $('results'), n = state.activeEl;
+    if (!n) return;
+    const top = n.offsetTop, bottom = top + n.offsetHeight, st = el.scrollTop, ch = el.clientHeight;
+    if (top < st + 6) el.scrollTop = Math.max(0, top - 12);
+    else if (bottom > st + ch - 6) el.scrollTop = bottom - ch + 12;
+  }
+  function setActive(i) {
+    if (!state.results.length) return;
+    i = Math.max(0, Math.min(state.results.length - 1, i));
+    if (i >= state.shown) moreRows(i + 1);
+    const el = $('results');
+    state.activeEl?.classList.remove('on');
+    state.active = i;
+    state.activeEl = el.children[i] || null;
+    state.activeEl?.classList.add('on');
+    scrollToActive();
+    prefetchActive();
+    scheduleFinishes();
+    // Render the next chunk ahead of time, off the keypress, so holding an arrow key never stalls at the edge.
+    if (!moreQueued && state.shown < state.results.length && i >= state.shown - 18) {
+      moreQueued = true;
+      setTimeout(() => { moreQueued = false; moreRows(state.shown + CHUNK); }, 0);
+    }
+  }
+  function gridCols() {
+    if (state.s.view !== 'grid') return 1;
+    const ch = $('results').children;
+    if (!ch.length || !ch[0].classList.contains('res')) return 1;
+    const t = ch[0].offsetTop;
+    let c = 0;
+    while (c < ch.length && ch[c].offsetTop === t) c++;
+    return Math.max(1, c);
+  }
+  function syncView() {
+    root.querySelector('.shell').classList.toggle('v-grid', state.s.view === 'grid');
+    root.querySelectorAll('#viewseg button').forEach((b) => b.classList.toggle('on', b.dataset.view === state.s.view));
+  }
+  function setView(v) {
+    if (state.s.view === v) return;
+    state.s.view = v;
+    saveSettings();
+    syncView();
+    renderResults();
+  }
+
+  /* ---- finish badges (N / H / R): learned from each card's manage page, cached, fetched only for what you can see */
+  const finKnown = new Map(); // productId -> ['Normal','Holofoil','Reverse Holofoil']
+  const finInflight = new Set();
+  const finFailed = new Map();
+  let finDirty = false, finSaveT, finPending = [], finActive = 0, finT;
+  function noteFinishes(id, rows) {
+    const names = [...new Set(rows.map((r) => r.finish))];
+    const prev = finKnown.get(id);
+    if (prev && prev.join('|') === names.join('|')) return;
+    finKnown.set(id, names);
+    finDirty = true;
+    clearTimeout(finSaveT);
+    finSaveT = setTimeout(() => { if (finDirty) { finDirty = false; store.set('finishes', Object.fromEntries(finKnown)); } }, 2500);
+    paintFinishes(id);
+  }
+  function badgesHTML(id) {
+    const f = finKnown.get(id);
+    if (!f) return '<span class="fb ld">·</span><span class="fb ld">·</span>';
+    return f.map(L.finishBadge).sort((a, b) => a.rank - b.rank).map((b) => `<span class="fb ${b.kind}" title="${esc(b.title)}">${esc(b.code)}</span>`).join('');
+  }
+  function paintFinishes(id) {
+    root.querySelectorAll(`.res[data-pid="${id}"] .fin`).forEach((el) => { el.innerHTML = badgesHTML(id); });
+  }
+  const visibleIdx = new Set();
+  let io = null;
+  function resetObserver() {
+    io?.disconnect();
+    visibleIdx.clear();
+    if (typeof IntersectionObserver === 'undefined') return;
+    io = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        const i = Number(en.target.dataset.i);
+        if (en.isIntersecting) visibleIdx.add(i); else visibleIdx.delete(i);
+      }
+      scheduleFinishes();
+    }, { root: $('results'), rootMargin: '120px 0px' });
+  }
+  function watchRows(from, to) {
+    if (!io) return;
+    const ch = $('results').children;
+    for (let i = from; i < to; i++) if (ch[i]) io.observe(ch[i]);
+  }
+  function scheduleFinishes() {
+    clearTimeout(finT);
+    finT = setTimeout(() => {
+      const ids = [];
+      const act = state.results[state.active];
+      if (act) ids.push(act.id);
+      [...visibleIdx].sort((a, b) => a - b).forEach((i) => { const p = state.results[i]; if (p && !ids.includes(p.id)) ids.push(p.id); });
+      finPending = ids.filter((id) => !finKnown.has(id));
+      pumpFinishes();
+    }, 150);
+  }
+  function pumpFinishes() {
+    while (finActive < 3 && finPending.length) {
+      const id = finPending.shift();
+      if (finKnown.has(id) || finInflight.has(id) || Date.now() - (finFailed.get(id) || 0) < 30000) continue;
+      finActive++; finInflight.add(id);
+      loadManage(id).catch(() => finFailed.set(id, Date.now())).finally(() => { finActive--; finInflight.delete(id); pumpFinishes(); });
+    }
+  }
+  let pfT;
+  const preloaded = new Set();
+  function prefetchActive() {
+    clearTimeout(pfT);
+    const p = state.results[state.active];
+    if (!p) return;
+    pfT = setTimeout(() => {
+      loadManage(p.id).catch(() => {});
+      if (!preloaded.has(p.id)) { preloaded.add(p.id); new Image().src = img(p.id, 400); }
+    }, 90);
+  }
+
+  /* ------------------------------------------------------------------ entry panel */
+  function curRow() {
+    const s = state.sel;
+    if (!s || !s.rows) return null;
+    return s.rows.find((r) => r.finish === s.finish && (r.cond === s.cond || r.cond === null)) || s.rows.find((r) => r.finish === s.finish) || null;
+  }
+  const finishes = () => [...new Set(state.sel.rows.map((r) => r.finish))];
+
+  async function selectCard(p) {
+    const sel = { p, loading: true, qty: '1', price: '', priceDirty: false, outlierOK: false, rows: null, finish: null, cond: null, error: '', autoAdd: false, wantCond: null };
+    state.sel = sel;
+    renderEntry('qty'); // qty is usable immediately, even while prices are still loading
+    try {
+      const { rows } = await loadManage(p.id);
+      if (state.sel !== sel) return;
+      sel.rows = rows;
+      sel.finish = rows[0].finish;
+      const wanted = sel.wantCond || state.s.defaultCond;
+      const conds = rows.filter((r) => r.finish === sel.finish).map((r) => r.cond);
+      sel.cond = conds.includes(wanted) ? wanted : conds[0];
+      sel.loading = false;
+      sel.price = L.defaultPrice(curRow(), state.s);
+    } catch (e) {
+      if (state.sel !== sel) return;
+      sel.loading = false; sel.error = e.message;
+    }
+    renderEntry(sel.cancelled ? undefined : 'qty');
+    if (sel.autoAdd && !sel.error) {
+      // You already pressed Enter while it loaded: add now, unless there's a finish to choose or no price to use.
+      if (finishes().length === 1 && parseFloat(sel.price) > 0) addToQueue();
+      else toast(finishes().length > 1 ? 'Pick a finish, then Enter' : 'Enter a price, then Enter');
+    }
+  }
+
+  function setFinish(f) {
+    const s = state.sel; if (!s || s.loading || s.error) return;
+    s.finish = f;
+    const conds = s.rows.filter((r) => r.finish === f).map((r) => r.cond);
+    if (!conds.includes(s.cond)) s.cond = conds.includes(state.s.defaultCond) ? state.s.defaultCond : conds[0];
+    if (!s.priceDirty) s.price = L.defaultPrice(curRow(), state.s);
+    s.outlierOK = false;
+    renderEntry(focusedId());
+  }
+  function setCond(c) {
+    const s = state.sel; if (!s || s.loading || s.error) return;
+    if (!s.rows.some((r) => r.finish === s.finish && r.cond === c)) return;
+    s.cond = c;
+    if (!s.priceDirty) s.price = L.defaultPrice(curRow(), state.s);
+    s.outlierOK = false;
+    renderEntry(focusedId());
+  }
+  const focusedId = () => (root.activeElement && (root.activeElement.id === 'qty' || root.activeElement.id === 'price') ? root.activeElement.id : 'qty');
+
+  function renderEntry(focusId) {
+    const el = $('entry');
+    const s = state.sel;
+    if (!s) {
+      el.innerHTML = `<div class="empty"><div><b>Nothing selected</b>Search for a card, hit <kbd>Enter</kbd>, then <kbd>Enter</kbd> again to add it at your default price.</div></div>`;
+      return;
+    }
+    const p = s.p;
+    const head = `<div class="head"><div class="art"><img src="${img(p.id, 400)}" alt=""></div><div class="meta"><h2>${esc(p.n)}</h2><p>${esc(p.s)}</p><p>${esc(p.num ? '#' + p.num : '')}${p.r ? ' · ' + esc(p.r) : ''}</p>%OWN%</div></div>`;
+    if (s.loading) {
+      el.innerHTML = head.replace('%OWN%', '') + `
+      <div class="lbl"><span>Quantity & price</span></div>
+      <div class="fields">
+        <div class="fld" id="fq"><label for="qty">Qty</label><input class="txt" id="qty" inputmode="numeric" value="${esc(s.qty)}" autocomplete="off"></div>
+        <div class="fld" id="fp"><label>Your price</label><div class="money"><span>$</span><input class="txt" id="price" disabled placeholder="loading…"></div></div>
+      </div>
+      <div class="warnline" id="warn">${s.autoAdd ? 'Will add the moment prices load…' : ''}</div>
+      <div class="sk" style="height:58px"></div>`;
+      if (focusId) { const f = $(focusId); if (f && !f.disabled) { f.focus(); f.select(); } }
+      return;
+    }
+    if (s.error) {
+      el.innerHTML = head.replace('%OWN%', '') + `<div class="err">${esc(s.error)}</div><button class="mini" id="retrySel" type="button">Try again</button>`;
+      return;
+    }
+    const row = curRow();
+    const fins = finishes();
+    const dupes = state.queue.filter((x) => x.productId === p.id && x.sku === row.sku && x.status !== 'error').reduce((n, x) => n + x.qty, 0);
+    const own = row.qty > 0 ? `<span class="own">You already list ×${row.qty}${row.price ? ' at $' + L.fmt(row.price) : ''}</span>` : '';
+    const dupe = dupes ? `<span class="own" style="margin-left:6px">Added ×${dupes} this session</span>` : '';
+    const finChips =
+      fins.length > 1
+        ? `<div class="lbl"><span>Finish</span><span>Alt + ← →</span></div><div class="chips">${fins.map((f) => `<div class="chip ${f === s.finish ? 'on' : ''}" data-fin="${esc(f)}"><b>${esc(f)}</b></div>`).join('')}</div>`
+        : '';
+    const hasConds = s.rows.some((r) => r.cond);
+    const condChips = hasConds
+      ? `<div class="lbl"><span>Condition</span><span>Alt + 1–5</span></div><div class="chips">${L.CONDS.map(([code, full], i) => {
+          const r = s.rows.find((x) => x.finish === s.finish && x.cond === code);
+          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}" data-cond="${code}" title="${full}"><span class="k">${i + 1}</span><b>${code}</b><small>${r && r.market ? '$' + L.fmt(r.market) : '—'}</small></div>`;
+        }).join('')}</div>`
+      : '';
+    el.innerHTML = `${head.replace('%OWN%', own + dupe)}
+      ${finChips}${condChips}
+      <div class="lbl"><span>Quantity & price</span></div>
+      <div class="fields">
+        <div class="fld" id="fq"><label for="qty">Qty</label><input class="txt" id="qty" inputmode="numeric" value="${esc(s.qty)}" autocomplete="off"></div>
+        <div class="fld" id="fp"><label for="price">Your price</label><div class="money"><span>$</span><input class="txt" id="price" inputmode="decimal" value="${esc(s.price)}" autocomplete="off" placeholder="0.00"></div></div>
+      </div>
+      <div class="quick">
+        <span class="pill" data-set="${row.market ?? ''}">Market <b>$${L.fmt(row.market)}</b></span>
+        <span class="pill" data-set="${row.low ?? ''}">Lowest <b>$${L.fmt(row.low)}</b>${row.lowShip ? ' +' + L.fmt(row.lowShip) + ' ship' : ''}</span>
+        <span class="pill" data-set="${row.last ?? ''}">Last sold <b>$${L.fmt(row.last)}</b></span>
+      </div>
+      <div class="warnline" id="warn"></div>
+      <button class="add" id="addbtn" type="button">Add to queue<kbd>Enter</kbd></button>
+      <div class="keys"><span><kbd>Tab</kbd> qty ↔ price</span><span><kbd>Alt+M</kbd> market</span><span><kbd>Alt+L</kbd> lowest</span><span><kbd>Esc</kbd> back to search</span></div>`;
+    if (focusId) {
+      const f = $(focusId);
+      if (f) { f.focus(); f.select(); }
+    }
+  }
+
+  function warn(msg) { const w = $('warn'); if (w) w.textContent = msg || ''; }
+  function flash(id) {
+    const f = $(id === 'qty' ? 'fq' : 'fp');
+    if (!f) return;
+    f.classList.remove('bad'); void f.offsetWidth; f.classList.add('bad');
+    $(id).focus(); $(id).select();
+  }
+
+  function addToQueue() {
+    const s = state.sel;
+    if (!s || s.loading || s.error) return;
+    const row = curRow();
+    const qty = parseInt(s.qty, 10);
+    const price = parseFloat(String(s.price).replace(/[$,]/g, ''));
+    if (!(qty > 0 && qty < 1000)) { warn('Quantity should be a whole number, 1 or more.'); return flash('qty'); }
+    if (!(price > 0)) { warn('Enter a price above $0.00.'); return flash('price'); }
+    const ref = row.market || row.low;
+    if (ref && ref >= 1 && (price > ref * 3 || price < ref / 3) && !s.outlierOK) {
+      s.outlierOK = true;
+      warn(`$${L.fmt(price)} is ${(price / ref).toFixed(1)}× the market price ($${L.fmt(ref)}). Press Enter again to confirm.`);
+      return;
+    }
+    state.queue.unshift({
+      id: uid(), productId: s.p.id, name: s.p.n, set: s.p.s, num: s.p.num, sku: row.sku,
+      cond: row.cond, finish: row.finish, condName: row.name, qty, price: +price.toFixed(2),
+      status: 'pending', msg: '', t: Date.now(),
+    });
+    renderQueue();
+    toast(`Added ${s.p.n} · ${row.cond || row.name} · ×${qty} · $${L.fmt(price)}`);
+    state.sel = null;
+    renderEntry();
+    $('q').value = ''; state.q = '';
+    runSearch();
+    $('q').focus();
+    pump();
+  }
+
+  /* ------------------------------------------------------------------ queue panel */
+  function renderQueue() {
+    const q = state.queue;
+    const cnt = (st) => q.filter((x) => x.status === st).length;
+    const saved = q.filter((x) => x.status === 'done' || x.status === 'dry');
+    const cards = saved.reduce((n, x) => n + x.qty, 0);
+    const value = saved.reduce((n, x) => n + x.qty * x.price, 0);
+    $('qtotal').textContent = q.length ? `${cards} cards · $${value.toFixed(2)}` : '';
+    $('stats').innerHTML = q.length
+      ? `<span class="stat"><b>${cnt('done') + cnt('dry')}</b> ${cnt('dry') && !cnt('done') ? 'dry-run' : 'saved'}</span><span class="stat"><b>${cnt('pending') + cnt('saving')}</b> in flight</span>${cnt('error') ? `<span class="stat" style="color:var(--err)"><b>${cnt('error')}</b> need attention</span>` : ''}`
+      : '';
+    // Keyed update: only rows whose status/message changed are rebuilt, so nothing re-animates or reloads images.
+    const list = $('qlist');
+    if (!q.length) {
+      if (!list.querySelector('.empty')) {
+        list.innerHTML = `<div class="empty"><div><b>Queue is empty</b>Cards you add show up here and save in the background while you keep going.</div></div>`;
+        qEls.clear();
+      }
+    } else {
+      list.querySelector('.empty')?.remove();
+      const items = q.slice(0, 200);
+      items.forEach((x, i) => {
+        const sig = x.status + '|' + x.msg + '|' + x.qty + '|' + x.price + '|' + !!x.sent;
+        let el = qEls.get(x.id);
+        if (!el) {
+          el = document.createElement('div');
+          el.dataset.id = x.id;
+          qEls.set(x.id, el);
+        } else if (el.dataset.sig === sig) {
+          if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+          return;
+        }
+        el.className = 'qi ' + x.status;
+        el.innerHTML = qiHTML(x);
+        el.dataset.sig = sig;
+        if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+      });
+      while (list.children.length > items.length) { qEls.delete(list.lastElementChild.dataset.id); list.lastElementChild.remove(); }
+    }
+    state.unloadWarn = q.some((x) => x.status === 'pending' || x.status === 'saving');
+  }
+  const qEls = new Map();
+  function qiHTML(x) {
+    const icon = { pending: '', saving: '', done: '✓', dry: '◌', error: '!' }[x.status];
+    const cls = { done: 'o', dry: 'w', error: 'e' }[x.status] || '';
+    const act = x.status === 'error' ? (x.sent ? `<button class="mini" data-act="recheck" data-id="${x.id}">Recheck</button>` : `<button class="mini" data-act="retry" data-id="${x.id}">Retry</button>`) : '';
+    return `<div class="st ${x.status}">${icon}</div><img loading="lazy" decoding="async" src="${img(x.productId, 75)}" alt="">
+      <div class="grow"><div class="t">${esc(x.name)}</div>
+      <div class="m">${esc(x.cond || x.condName)}${x.finish && x.finish !== 'Normal' ? ' · ' + esc(x.finish) : ''} · ×${x.qty} · $${L.fmt(x.price)}</div>
+      ${x.msg ? `<div class="msg ${cls}">${esc(x.msg)}</div>` : ''}</div>${act}`;
+  }
+
+  async function recheck(it) {
+    it.status = 'saving'; it.msg = 'Checking…'; renderQueue();
+    try { await verifyItem(it); } catch (e) { it.status = 'error'; it.msg = e.message; }
+    renderQueue(); persistLog();
+  }
+
+  /* ------------------------------------------------------------------ open / close */
+  function openApp() {
+    if (state.open) return;
+    state.open = true;
+    $('app').dataset.open = 'true';
+    $('launcher').style.display = 'none';
+    host.style.pointerEvents = 'auto';
+    document.documentElement.dataset.tqaPrev = document.documentElement.style.overflow || '';
+    document.documentElement.style.overflow = 'hidden';
+    // Stop the portal underneath from painting at all while we're on top (it's a heavy page).
+    if (document.body) { document.body.dataset.tqaVis = document.body.style.visibility || ''; document.body.style.visibility = 'hidden'; }
+    $('q').focus();
+    loadSets(state.s.cat).then(() => { if (setUI.open) renderSetList(); });
+    if (state.s.setId && !state.pool && !state.loadingSet) refreshPool();
+  }
+  function closeApp() {
+    state.open = false;
+    $('app').dataset.open = 'false';
+    $('launcher').style.display = '';
+    host.style.pointerEvents = 'none';
+    document.documentElement.style.overflow = document.documentElement.dataset.tqaPrev || '';
+    if (document.body) document.body.style.visibility = document.body.dataset.tqaVis || '';
+    $('settings').hidden = true;
+    closeSetList();
+  }
+
+  /* ------------------------------------------------------------------ events */
+  $('launcher').addEventListener('click', openApp);
+  $('scrim').addEventListener('click', closeApp);
+  $('close').addEventListener('click', closeApp);
+  $('mode').addEventListener('click', toggleMode);
+  $('gear').addEventListener('click', () => {
+    const el = $('settings');
+    el.hidden = !el.hidden;
+    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond;
+  });
+  $('ps').addEventListener('change', (e) => { state.s.priceSource = e.target.value; saveSettings(); });
+  $('pm').addEventListener('change', (e) => { state.s.priceMult = Math.max(1, Math.min(500, parseFloat(e.target.value) || 100)); e.target.value = state.s.priceMult; saveSettings(); });
+  $('pmin').addEventListener('change', (e) => { state.s.minPrice = Math.max(0.01, parseFloat(e.target.value) || 0.01); e.target.value = state.s.minPrice; saveSettings(); });
+  $('dc').addEventListener('change', (e) => { state.s.defaultCond = e.target.value; saveSettings(); });
+
+  $('game').addEventListener('change', async (e) => {
+    state.s.cat = Number(e.target.value);
+    state.s.setId = 0; state.s.setName = '';
+    state.sets = []; state.setsFor = null; state.pool = null; state.results = []; state.sel = null;
+    saveSettings();
+    $('setq').value = '';
+    renderResults(); renderEntry();
+    await loadSets(state.s.cat);
+    $('q').focus();
+  });
+
+  const setq = $('setq');
+  setq.addEventListener('focus', () => { setq.select(); openSetList(); });
+  setq.addEventListener('input', () => { setUI.active = 0; if (!setUI.open) openSetList(); else renderSetList(); });
+  setq.addEventListener('blur', () => setTimeout(() => { if (setUI.open && root.activeElement !== setq) closeSetList(); }, 140));
+  $('setlist').addEventListener('mousedown', (e) => {
+    const o = e.target.closest('.opt'); if (!o) return;
+    e.preventDefault();
+    chooseSet(setUI.items[Number(o.dataset.i)]);
+  });
+  setq.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); moveSetActive(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); moveSetActive(-1); }
+    else if (e.key === 'Enter') { e.preventDefault(); const it = setUI.items[setUI.active]; if (it) chooseSet(it); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSetList(); $('q').focus(); }
+  });
+
+  $('q').addEventListener('input', (e) => { state.q = e.target.value; runSearch(); });
+  $('q').addEventListener('keydown', (e) => {
+    const grid = state.s.view === 'grid';
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive(state.active + gridCols()); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(state.active - gridCols()); }
+    else if (grid && e.key === 'ArrowRight') { e.preventDefault(); setActive(state.active + 1); }
+    else if (grid && e.key === 'ArrowLeft') { e.preventDefault(); setActive(state.active - 1); }
+    else if (e.key === 'PageDown') { e.preventDefault(); setActive(state.active + gridCols() * 3); }
+    else if (e.key === 'PageUp') { e.preventDefault(); setActive(state.active - gridCols() * 3); }
+    else if (e.key === 'Enter') { e.preventDefault(); const p = state.results[state.active]; if (p) selectCard(p); }
+  });
+  $('results').addEventListener('click', (e) => {
+    const r = e.target.closest('.res'); if (!r) return;
+    setActive(Number(r.dataset.i));
+    selectCard(state.results[state.active]);
+  });
+  $('results').addEventListener('scroll', () => {
+    const el = $('results');
+    if (state.shown < state.results.length && el.scrollTop + el.clientHeight > el.scrollHeight - 400) moreRows(state.shown + CHUNK);
+  }, { passive: true });
+
+  const entry = $('entry');
+  entry.addEventListener('input', (e) => {
+    const s = state.sel; if (!s) return;
+    if (e.target.id === 'qty') s.qty = e.target.value.replace(/[^\d]/g, '');
+    if (e.target.id === 'qty') e.target.value = s.qty;
+    if (e.target.id === 'price') { s.price = e.target.value; s.priceDirty = true; s.outlierOK = false; warn(''); }
+  });
+  entry.addEventListener('click', (e) => {
+    const s = state.sel; if (!s) return;
+    const fin = e.target.closest('[data-fin]'); if (fin) return setFinish(fin.dataset.fin);
+    const cond = e.target.closest('[data-cond]'); if (cond) return setCond(cond.dataset.cond);
+    const pill = e.target.closest('[data-set]');
+    if (pill && pill.dataset.set !== '') { s.price = Number(pill.dataset.set).toFixed(2); s.priceDirty = true; s.outlierOK = false; renderEntry('price'); return; }
+    if (e.target.closest('#addbtn')) return addToQueue();
+    if (e.target.closest('#retrySel')) return selectCard(s.p);
+  });
+  entry.addEventListener('keydown', (e) => {
+    const s = state.sel; if (!s || s.error) return;
+    if (s.loading) {
+      // Type-ahead while prices load: qty works as normal, Enter queues the add, Alt+1-5 picks the condition.
+      if (e.key === 'Enter') { e.preventDefault(); s.autoAdd = true; warn('Will add the moment prices load…'); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); s.autoAdd = false; s.cancelled = true; $('q').focus(); $('q').select(); }
+      else if (e.altKey && /^[1-5]$/.test(e.key)) { e.preventDefault(); s.wantCond = L.CONDS[Number(e.key) - 1][0]; warn(`Will use ${s.wantCond} when prices load.`); }
+      return;
+    }
+    if (e.key === 'Enter') { e.preventDefault(); addToQueue(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); $('q').focus(); $('q').select(); return; }
+    if (e.altKey && /^[1-5]$/.test(e.key)) { e.preventDefault(); setCond(L.CONDS[Number(e.key) - 1][0]); return; }
+    if (e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+      e.preventDefault();
+      const f = finishes(); const i = f.indexOf(s.finish);
+      setFinish(f[(i + (e.key === 'ArrowRight' ? 1 : f.length - 1)) % f.length]);
+      return;
+    }
+    if (e.altKey && (e.code === 'KeyM' || e.code === 'KeyL')) {
+      e.preventDefault();
+      const r = curRow(); const v = e.code === 'KeyM' ? r.market : r.low;
+      if (v) { s.price = v.toFixed(2); s.priceDirty = true; s.outlierOK = false; renderEntry('price'); }
+      return;
+    }
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target.id === 'qty') {
+      e.preventDefault();
+      s.qty = String(Math.max(1, (parseInt(s.qty, 10) || 0) + (e.key === 'ArrowUp' ? 1 : -1)));
+      e.target.value = s.qty; e.target.select();
+    }
+  });
+
+  $('qlist').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const it = state.queue.find((x) => x.id === b.dataset.id); if (!it) return;
+    if (b.dataset.act === 'retry') { it.status = 'pending'; it.msg = ''; renderQueue(); pump(); }
+    else recheck(it);
+  });
+
+  // Keys: stop them leaking to the portal, and handle global hotkeys.
+  for (const type of ['keydown', 'keyup', 'keypress']) {
+    root.addEventListener(type, (e) => e.stopPropagation());
+  }
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.open) {
+      if (!$('settings').hidden) { $('settings').hidden = true; return; }
+      closeApp();
+    } else if (e.altKey && e.code === 'KeyG' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      setView(state.s.view === 'grid' ? 'list' : 'grid');
+    }
+  });
+  $('viewseg').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-view]'); if (!b) return;
+    setView(b.dataset.view);
+    $('q').focus();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.altKey && e.code === 'KeyQ' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); state.open ? closeApp() : openApp(); }
+  }, true);
+  window.addEventListener('beforeunload', (e) => {
+    if (state.unloadWarn) { e.preventDefault(); e.returnValue = 'Some cards are still saving.'; }
+  });
+
+  /* ------------------------------------------------------------------ boot */
+  (async function init() {
+    const saved = await store.get('settings', {});
+    state.s = { ...DEFAULTS, ...saved, recents: { ...(saved.recents || {}) } };
+    const log = await store.get('log', []);
+    state.queue = log.map((x) => ({ ...x }));
+    const fin = await store.get('finishes', {});
+    for (const [k, v] of Object.entries(fin)) if (Array.isArray(v)) finKnown.set(Number(k), v);
+    document.documentElement.appendChild(host);
+    renderHeader();
+    syncView();
+    renderResults();
+    renderEntry();
+    renderQueue();
+    loadSets(state.s.cat);
+    if (state.s.setId) refreshPool();
+  })();
+
+  // handy for debugging from the console
+  window.__tqa = { state, openApp, closeApp };
+})();
