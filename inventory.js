@@ -32,6 +32,15 @@
 .ivr:hover{background:rgba(255,255,255,.025)}
 .ivr.sel{background:rgba(139,124,255,.12)}
 .ivr.pend{opacity:.5}
+.ivr.old{background:linear-gradient(90deg,rgba(255,77,94,.16),rgba(255,140,0,.05) 55%,transparent);box-shadow:inset 3px 0 0 #ff4d5e}
+.ivr.old.sel{background:linear-gradient(90deg,rgba(255,77,94,.2),rgba(139,124,255,.14))}
+button.op{border:0;cursor:pointer;font-family:inherit}
+button.op.old:hover{filter:brightness(1.12)}
+.stat.old{cursor:pointer;color:#ffd5da;border-color:rgba(255,77,94,.6);background:rgba(255,77,94,.16);font-family:inherit}
+.stat.old b{color:#fff}
+.ivbase{margin:0 16px 10px;padding:9px 12px;border:1px solid var(--line);background:var(--panel2);border-radius:12px;display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:12.5px;color:var(--mute)}
+.ivbase[hidden]{display:none}
+.ivbase input[type=date]{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:4px 8px;color:var(--text);outline:none;margin:0 4px}
 .ivr img{width:34px;height:48px;border-radius:5px;object-fit:cover;background:#1a1e29;display:block}
 .ivr .t{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ivr .m{color:var(--mute);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -68,17 +77,69 @@
       q: '', scope: 'all', sort: 'name', conds: new Set(), finish: '', line: '', showEmpty: false,
       selected: new Set(), view: [], bySku: new Map(), shown: CHUNK,
       els: new Map(), handled: new Set(), armed: null, autoTried: false,
+      ages: new Map(), // sku -> {p: price when last seen, t: when that price was (first seen / last changed), k: 1 if a change was observed}
+      subs: [],
     };
+
+    /* ---------------------------------------------------------------- price age
+     * TCGplayer exposes no "price last set" date, so we keep our own: the first time we see a price we date it
+     * to your baseline (or today), and whenever we see it change, or you re-price it here, the clock restarts. */
+    const DAY = 864e5;
+    const thrMs = () => (Number(state.s.outdatedDays) || 30) * DAY;
+    const baselineT = () => (state.s.priceBaseline > 0 ? Math.min(state.s.priceBaseline, Date.now()) : Date.now());
+    const ageMs = (sku) => { const a = S.ages.get(sku); return a ? Math.max(0, Date.now() - a.t) : 0; };
+    const isOld = (sku) => ageMs(sku) > thrMs();
+    const ageDays = (sku) => Math.floor(ageMs(sku) / DAY);
+    function productOld(pid) {
+      const it = S.items.get(pid);
+      let n = 0, days = 0;
+      if (it) for (const r of it.rows) if (r.qty > 0 && isOld(r.sku)) { n++; days = Math.max(days, ageDays(r.sku)); }
+      return { n, days };
+    }
+    let agesT;
+    function saveAges() {
+      clearTimeout(agesT);
+      agesT = setTimeout(() => {
+        const o = {};
+        S.ages.forEach((a, sku) => { o[sku] = [a.p, a.t, a.k]; });
+        store.set('ages', o);
+      }, 1500);
+    }
+    function emit() { for (const f of S.subs) { try { f(); } catch (e) { /* ignore */ } } }
+    function notePrices(mrows) {
+      let changed = false;
+      for (const r of mrows) {
+        if (!(r.qty > 0) || !(r.price > 0)) continue;
+        const a = S.ages.get(r.sku);
+        if (!a) { S.ages.set(r.sku, { p: r.price, t: baselineT(), k: 0 }); changed = true; }
+        else if (Math.abs(a.p - r.price) >= 0.005) { S.ages.set(r.sku, { p: r.price, t: Date.now(), k: 1 }); changed = true; }
+      }
+      if (changed) saveAges();
+    }
+    function touch(sku, price) { S.ages.set(sku, { p: price, t: Date.now(), k: 1 }); saveAges(); emit(); schedule(); }
+    function markCurrent(skus) {
+      let n = 0;
+      for (const sku of skus) { const r = S.bySku.get(sku); if (r && r.price > 0) { S.ages.set(sku, { p: r.price, t: Date.now(), k: 1 }); n++; } }
+      if (n) { saveAges(); emit(); toast(`Marked ${n} price${n > 1 ? 's' : ''} as current`); }
+      S.selected.clear();
+      render();
+    }
+    function settingsChanged() {
+      // a new baseline re-dates every price we've never seen change
+      S.ages.forEach((a) => { if (!a.k) a.t = baselineT(); });
+      saveAges(); emit(); render();
+    }
 
     mount.innerHTML = `
       <div class="ivbar">
         <input class="txt iv-q" placeholder="Search your inventory: name or number…" autocomplete="off" spellcheck="false">
         <div class="seg tx iv-scope" role="group" aria-label="Scope">
           <button type="button" data-scope="all" class="on">All</button>
+          <button type="button" data-scope="old" title="Prices set more than the 'outdated after' number of days ago">Outdated</button>
           <button type="button" data-scope="tonight" title="Cards you added tonight with this tool">Tonight</button>
-          <button type="button" data-scope="before" title="Cards that were already listed before tonight">Before tonight</button>
         </div>
         <select class="iv-sort" aria-label="Sort">
+          <option value="oldest">Sort: oldest price first</option>
           <option value="name">Sort: name</option>
           <option value="set">Sort: set and number</option>
           <option value="priceDesc">Sort: price high to low</option>
@@ -97,11 +158,18 @@
         <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="iv-empty"> include qty 0</label>
       </div>
       <div class="ivstats"></div>
+      <div class="ivbase" hidden>
+        <span>TCGplayer doesn't record when a price was set, so ages count from when this tool first saw each listing. If you know when you last repriced, say so:
+          <input type="date" class="iv-base-date" aria-label="Date your current prices were set">
+          <button type="button" class="mini go iv-base-go">Use this date</button></span>
+        <button type="button" class="mini iv-base-x" title="Hide this">✕</button>
+      </div>
       <div class="ivbulk" hidden>
         <b class="iv-n"></b>
         <span>Price to <input class="iv-pct" value="100" inputmode="numeric" aria-label="Percent">% of
           <select class="iv-base"><option value="market">market</option><option value="lowest">lowest listing</option></select></span>
         <button type="button" class="mini go iv-apply">Reprice</button>
+        <button type="button" class="mini iv-cur" title="Keep the price as it is, but reset its age">Mark prices current</button>
         <button type="button" class="mini warn iv-zero">Set qty to 0</button>
         <button type="button" class="mini iv-desel">Clear selection</button>
       </div>
@@ -136,12 +204,15 @@
         }
         S.syncedAt = d.t || 0;
       }
+      const ag = await store.get('ages', null);
+      if (ag) for (const [sku, a] of Object.entries(ag)) S.ages.set(Number(sku), { p: a[0], t: a[1], k: a[2] });
       for (const x of state.queue) S.handled.add(x.id); // old log entries shouldn't trigger edit toasts
       schedule();
     }
 
     /* ---------------------------------------------------------------- data: fresh reads keep the table current */
     ctx.manageHooks.push((id, mrows) => {
+      notePrices(mrows);
       const total = mrows.reduce((n, r) => n + (r.qty || 0), 0);
       let it = S.items.get(id);
       if (!it && total <= 0) return;
@@ -184,7 +255,7 @@
             renderFoot();
           }
         };
-        await Promise.all([worker(), worker(), worker()]);
+        await Promise.all([worker(), worker()]);
         S.syncedAt = Date.now();
         if (failed) S.err = `${failed} listing${failed > 1 ? 's' : ''} couldn’t be read. Sync again to retry.`;
         save();
@@ -206,16 +277,21 @@
       const all = L.invRows([...S.items.values()], S.showEmpty ? 0 : 1);
       S.bySku = new Map(all.map((r) => [r.sku, r]));
       S.all = all;
-      S.view = L.invQuery(all, { q: S.q, conds: S.conds, finish: S.finish, line: S.line, scope: S.scope, tn: ctx.getTonight().bySku }, S.sort);
+      const oldSet = new Set();
+      for (const r of all) if (isOld(r.sku)) oldSet.add(r.sku);
+      S.oldSet = oldSet;
+      S.view = L.invQuery(all, { q: S.q, conds: S.conds, finish: S.finish, line: S.line, scope: S.scope, tn: ctx.getTonight().bySku, oldSet }, S.sort === 'oldest' ? 'name' : S.sort);
+      if (S.sort === 'oldest') S.view.sort((a, b) => ageMs(b.sku) - ageMs(a.sku) || L.SORTS.name(a, b));
     }
 
     const money = (n) => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     function rowSig(r) {
       const tn = Math.min(r.qty, ctx.getTonight().bySku.get(r.sku) || 0);
-      return [r.qty, r.price, r.market, r.low, tn, S.selected.has(r.sku) ? 1 : 0].join('|');
+      return [r.qty, r.price, r.market, r.low, tn, S.selected.has(r.sku) ? 1 : 0, isOld(r.sku) ? ageDays(r.sku) : -1].join('|');
     }
     function rowHTML(r) {
       const tn = Math.min(r.qty, ctx.getTonight().bySku.get(r.sku) || 0);
+      const old = isOld(r.sku);
       const d = L.deltaPct(r.price, L.refPrice(r));
       const dl = d == null ? '<span class="dl ok">–</span>'
         : Math.abs(d) < 0.1 ? '<span class="dl ok" title="Within 10% of market">≈</span>'
@@ -224,7 +300,7 @@
       const fb = L.finishBadge(r.finish || 'Normal');
       return `<span><input type="checkbox" class="iv-ck" ${S.selected.has(r.sku) ? 'checked' : ''} aria-label="Select"></span>
         <div class="c-art"><img loading="lazy" decoding="async" src="${img(r.pid, 75)}" alt=""></div>
-        <div class="c-card"><div class="t">${esc(r.n)}</div><div class="m">${esc(r.s)}${r.num ? ' · #' + esc(r.num) : ''}${r.r ? ' · ' + esc(r.r) : ''}</div>${tn ? `<div class="ownrow"><span class="op tn">Tonight ×${tn}</span></div>` : ''}</div>
+        <div class="c-card"><div class="t">${esc(r.n)}</div><div class="m">${esc(r.s)}${r.num ? ' · #' + esc(r.num) : ''}${r.r ? ' · ' + esc(r.r) : ''}</div>${old || tn ? `<div class="ownrow">${old ? `<button type="button" class="op old" data-cur="${r.sku}" title="Price last set ${ageDays(r.sku)} days ago. Click to mark it as reviewed.">⏱ ${ageDays(r.sku)}d old ✓</button>` : ''}${tn ? `<span class="op tn">Tonight ×${tn}</span>` : ''}</div>` : ''}</div>
         <div class="c-kind"><b>${esc(r.cond || r.name || '')}</b><span class="fb ${fb.kind}" title="${esc(fb.title)}">${esc(fb.code)}</span></div>
         <div><input class="cell iv-qty" inputmode="numeric" value="${r.qty}" aria-label="Quantity"></div>
         <div class="pm"><i>$</i><input class="cell iv-price" inputmode="decimal" value="${r.price > 0 ? Number(r.price).toFixed(2) : ''}" aria-label="Your price"></div>
@@ -261,7 +337,7 @@
           if (frag.children[i] !== el) frag.insertBefore(el, frag.children[i] || null);
           return; // you're editing this row; update it when you leave
         }
-        el.className = 'ivr' + (S.selected.has(r.sku) ? ' sel' : '') + (inflight.has(r.sku) ? ' pend' : '');
+        el.className = 'ivr' + (S.selected.has(r.sku) ? ' sel' : '') + (inflight.has(r.sku) ? ' pend' : '') + (isOld(r.sku) ? ' old' : '');
         el.innerHTML = rowHTML(r);
         el.dataset.sig = sig;
         if (frag.children[i] !== el) frag.insertBefore(el, frag.children[i] || null);
@@ -305,8 +381,12 @@
         ? `<span class="stat"><b>${filtered ? `${S.view.length} of ${all.listings}` : all.listings}</b> listings</span>` +
           `<span class="stat"><b>${st.cards}</b> cards</span>` +
           `<span class="stat"><b>${money(st.value)}</b> listed</span>` +
-          `<span class="stat"><b>${money(st.market)}</b> market${d == null ? '' : ` · you're ${d >= 0 ? '+' : ''}${Math.round(d * 100)}%`}</span>`
+          `<span class="stat"><b>${money(st.market)}</b> market${d == null ? '' : ` · you're ${d >= 0 ? '+' : ''}${Math.round(d * 100)}%`}</span>` +
+          (S.oldSet.size ? `<button type="button" class="stat old" data-scope="old" title="Show only listings with outdated prices"><b>${S.oldSet.size}</b> outdated (${Number(state.s.outdatedDays) || 30}+ days)</button>` : '')
         : '';
+      // ask when they last repriced, but only while we're guessing and they haven't said
+      const unknown = (S.all || []).some((r) => { const a = S.ages.get(r.sku); return a && !a.k; });
+      q$('.ivbase').hidden = !(unknown && !state.s.priceBaseline && !state.s.baseDismissed);
     }
 
     function renderBulk() {
@@ -343,6 +423,7 @@
       patchRows();
       renderBulk();
       renderFoot();
+      emit(); // the Add tab's search highlights follow the same data
     }
 
     /* ---------------------------------------------------------------- edits */
@@ -456,6 +537,20 @@
     q$('.iv-sync').addEventListener('click', () => sync());
     q$('.iv-apply').addEventListener('click', bulkReprice);
     q$('.iv-zero').addEventListener('click', bulkZero);
+    q$('.iv-cur').addEventListener('click', () => markCurrent([...S.selected]));
+    q$('.ivstats').addEventListener('click', (e) => { const b = e.target.closest('[data-scope]'); if (b) { S.scope = b.dataset.scope; S.shown = CHUNK; render(); } });
+    q$('.iv-base-go').addEventListener('click', () => {
+      const v = q$('.iv-base-date').value;
+      const t = v ? new Date(v + 'T12:00:00').getTime() : 0;
+      if (!(t > 0 && t <= Date.now())) { toast('Pick a date in the past'); return; }
+      state.s.priceBaseline = t; ctx.saveSettings(); settingsChanged();
+      toast('Prices counted from ' + new Date(t).toLocaleDateString());
+    });
+    q$('.iv-base-x').addEventListener('click', () => { state.s.baseDismissed = true; ctx.saveSettings(); render(); });
+    rowsEl.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-cur]');
+      if (b) markCurrent([Number(b.dataset.cur)]);
+    });
     q$('.iv-desel').addEventListener('click', () => { S.selected.clear(); render(); });
     q$('.iv-all').addEventListener('change', (e) => {
       if (e.target.checked) S.view.forEach((r) => S.selected.add(r.sku)); else S.view.forEach((r) => S.selected.delete(r.sku));
@@ -496,14 +591,22 @@
     rowsEl.addEventListener('scroll', () => {
       if (S.shown < S.view.length && rowsEl.scrollTop + rowsEl.clientHeight > rowsEl.scrollHeight - 300) { S.shown += CHUNK; patchRows(); }
     }, { passive: true });
-    function onShow() {
-      render();
+    /** Read your listings in the background if we haven't lately, so price ages are known everywhere (also in search). */
+    function maybeSync() {
       const fresh = S.syncedAt && Date.now() - S.syncedAt < 6 * 3600 * 1000;
       if (!S.syncing && !S.autoTried && !fresh) { S.autoTried = true; sync(); }
+    }
+    function onShow() {
+      render();
+      maybeSync();
       const f = q$('.iv-q'); if (f) f.focus();
     }
 
-    return { load, onShow, sync, render, S };
+    return {
+      load, onShow, maybeSync, sync, render, S,
+      subscribe: (f) => S.subs.push(f),
+      productOld, isOld, ageDays, touch, markCurrent, settingsChanged,
+    };
   }
 
   root.TQA_INV = { create, CSS };

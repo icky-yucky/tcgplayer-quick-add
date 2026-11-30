@@ -33,6 +33,9 @@
     view: 'grid', // grid | list
     tab: 'add', // add | inv
     nightHour: 6, // "tonight" starts at the most recent 6:00 AM
+    outdatedDays: 30, // a price set longer ago than this is "outdated"
+    priceBaseline: 0, // when your existing prices were last set (epoch ms; 0 = unknown, count from first sight)
+    baseDismissed: false,
     recents: {}, // { [cat]: [{id,name}] }
   };
   const img = (id, w) => `https://tcgplayer-cdn.tcgplayer.com/product/${id}_${w}w.jpg`;
@@ -125,19 +128,25 @@
   let tonight = { byProduct: new Map(), bySku: new Map() };
   const recomputeTonight = () => { tonight = L.tonightMaps(state.queue, L.tonightStart(state.s.nightHour)); };
   const ownInfo = (id) => L.splitOwn(owned.get(id) || 0, tonight.byProduct.get(id) || 0);
-  const ownSig = (o) => o.pre + '/' + o.tn;
-  const ownClass = (o) => (o.pre ? ' pre' : o.tn ? ' tn' : '');
-  const ownPills = (o) => (o.pre ? `<span class="op pre">⚠ Listed ×${o.pre}</span>` : '') + (o.tn ? `<span class="op tn">Tonight ×${o.tn}</span>` : '');
+  // Red = a listing's price is outdated (set more than N days ago); green = you added it tonight.
+  let invRef = null; // the inventory module, which keeps track of price ages
+  const oldOf = (id) => (invRef ? invRef.productOld(id) : { n: 0, days: 0 });
+  const ownSig = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n + '/' + d.days + '/' + o.tn; };
+  const ownClass = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n ? ' old' : o.tn ? ' tn' : ''; };
+  const ownPills = (id) => {
+    const o = ownInfo(id), d = oldOf(id);
+    return (d.n ? `<span class="op old">⏱ ${d.days}d old</span>` : '') + (o.tn ? `<span class="op tn">Tonight ×${o.tn}</span>` : '');
+  };
   function paintOwnEl(el) {
-    const o = ownInfo(Number(el.dataset.pid));
-    const sig = ownSig(o);
+    const id = Number(el.dataset.pid);
+    const sig = ownSig(id);
     if (el.dataset.own === sig) return;
     el.dataset.own = sig;
-    el.classList.remove('pre', 'tn');
-    const c = ownClass(o).trim();
+    el.classList.remove('old', 'tn');
+    const c = ownClass(id).trim();
     if (c) el.classList.add(c);
     const box = el.querySelector('.ownrow');
-    if (box) box.innerHTML = ownPills(o);
+    if (box) box.innerHTML = ownPills(id);
   }
   function paintOwn(id) { root.querySelectorAll(`#results .res[data-pid="${id}"]`).forEach(paintOwnEl); }
   function paintAllOwn() { root.querySelectorAll('#results .res').forEach(paintOwnEl); }
@@ -268,6 +277,8 @@
     if (okQty && okPrice) {
       it.status = 'done';
       it.msg = it.kind === 'set' ? `Updated · ×${it.expectQty} at $${L.fmt(it.price)}` : `Saved ×${it.expectQty}`;
+      // Adding sets the price too, so that restarts the price's age. (A plain qty edit leaves the price as it was.)
+      if (it.kind !== 'set' && invRef) invRef.touch(it.sku, it.price);
     } else {
       it.status = 'error';
       it.msg = `Sent, but TCGplayer shows ×${r ? r.qty ?? 0 : '?'} at $${r ? L.fmt(r.price) : '?'} — check it.`;
@@ -445,23 +456,23 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .shell[data-tab="inv"] .searchcol,.shell[data-tab="inv"] .entry{display:none}
 .shell[data-tab="inv"] .invview{display:flex}
 .shell[data-tab="inv"] #game,.shell[data-tab="inv"] .setwrap{display:none}
-.res.pre{border-color:#ff4d5e;background:linear-gradient(135deg,rgba(255,77,94,.22),rgba(255,140,0,.1));box-shadow:0 0 0 1px rgba(255,77,94,.55),0 0 22px rgba(255,77,94,.3)}
-.res.pre.on{border-color:#fff}
+.res.old{border-color:#ff4d5e;background:linear-gradient(135deg,rgba(255,77,94,.22),rgba(255,140,0,.1));box-shadow:0 0 0 1px rgba(255,77,94,.55),0 0 22px rgba(255,77,94,.3)}
+.res.old.on{border-color:#fff}
 .res.tn{border-color:rgba(61,220,151,.5);background:rgba(61,220,151,.08)}
 .res.tn.on{border-color:rgba(61,220,151,.95)}
 .ownrow{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
 .ownrow:empty{display:none}
 .op{font:800 10px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.4px;text-transform:uppercase;padding:4px 7px;border-radius:6px;white-space:nowrap}
-.op.pre{background:#ff4d5e;color:#fff;box-shadow:0 0 12px rgba(255,77,94,.55)}
+.op.old{background:#ff4d5e;color:#fff;box-shadow:0 0 12px rgba(255,77,94,.55)}
 .op.tn{background:rgba(61,220,151,.18);color:#6ff0b6;box-shadow:inset 0 0 0 1px rgba(61,220,151,.45)}
 .banner{border-radius:12px;padding:11px 13px;margin:0 0 14px;display:flex;flex-direction:column;gap:3px}
 .banner b{font-size:14px}
 .banner span{font-size:12.5px}
 .banner em{font-size:12px;font-style:normal;opacity:.85}
-.banner.pre{background:linear-gradient(135deg,rgba(255,77,94,.3),rgba(255,140,0,.16));border:1px solid #ff4d5e;color:#ffe3e6;box-shadow:0 0 0 1px rgba(255,77,94,.35),0 8px 28px rgba(255,77,94,.22)}
+.banner.old{background:linear-gradient(135deg,rgba(255,77,94,.3),rgba(255,140,0,.16));border:1px solid #ff4d5e;color:#ffe3e6;box-shadow:0 0 0 1px rgba(255,77,94,.35),0 8px 28px rgba(255,77,94,.22)}
 .banner.tn{background:rgba(61,220,151,.1);border:1px solid rgba(61,220,151,.4);color:#c9f7e2}
 .chip .q{position:absolute;left:-6px;top:-8px;z-index:1;box-shadow:0 2px 8px rgba(0,0,0,.45);font:800 9.5px/1 ui-sans-serif,system-ui,sans-serif;font-style:normal;padding:2px 4px;border-radius:5px}
-.chip .q.pre{background:#ff4d5e;color:#fff}
+.chip .q.old{background:#ff4d5e;color:#fff}
 .chip .q.tn{background:rgba(61,220,151,.25);color:#6ff0b6}
 .qi .ek{font-size:9.5px;letter-spacing:.6px;color:var(--acc);margin-right:2px}
 @media (max-width:1000px){.invview{grid-column:auto}}
@@ -523,6 +534,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <div class="row">Percent of that<input id="pm" inputmode="numeric"></div>
       <div class="row">Never below $<input id="pmin" inputmode="decimal"></div>
       <div class="row">"Tonight" starts at (hour)<input id="nh" inputmode="numeric"></div>
+      <div class="row">Price is outdated after (days)<input id="od" inputmode="numeric"></div>
+      <div class="row">Current prices were set on<input id="pb" type="date" style="width:128px"></div>
       <div class="row">Default condition<select id="dc"><option>NM</option><option>LP</option><option>MP</option><option>HP</option><option>DMG</option></select></div>
     </div>
     <div class="toast" id="toast"></div>
@@ -697,8 +710,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     let h = '';
     for (let i = from; i < to; i++) {
       const p = state.results[i];
-      const o = ownInfo(p.id);
-      h += `<div class="res${i === state.active ? ' on' : ''}${ownClass(o)}" data-i="${i}" data-pid="${p.id}" data-own="${ownSig(o)}"><div class="art2"><img loading="lazy" decoding="async" src="${img(p.id, 200)}" alt=""></div><div class="grow"><div class="t">${esc(p.n)}</div><div class="m">${esc(p.num ? '#' + p.num : '—')}${p.r ? ' · ' + esc(p.r) : ''}${showSet ? ' · ' + esc(p.s) : ''}</div><div class="ownrow">${ownPills(o)}</div></div><div class="fin">${badgesHTML(p.id)}</div></div>`;
+      h += `<div class="res${i === state.active ? ' on' : ''}${ownClass(p.id)}" data-i="${i}" data-pid="${p.id}" data-own="${ownSig(p.id)}"><div class="art2"><img loading="lazy" decoding="async" src="${img(p.id, 200)}" alt=""></div><div class="grow"><div class="t">${esc(p.n)}</div><div class="m">${esc(p.num ? '#' + p.num : '—')}${p.r ? ' · ' + esc(p.r) : ''}${showSet ? ' · ' + esc(p.s) : ''}</div><div class="ownrow">${ownPills(p.id)}</div></div><div class="fin">${badgesHTML(p.id)}</div></div>`;
     }
     return h;
   };
@@ -858,8 +870,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     renderEntry(sel.cancelled ? undefined : 'qty');
     if (sel.autoAdd && !sel.error) {
       // You already pressed Enter while it loaded: add now, unless there's a finish to choose or no price to use.
-      const preQty = sel.rows.reduce((n, r) => n + skuOwn(r).pre, 0);
-      if (preQty > 0) toast('⚠ Already listed before tonight — check the banner, then Enter to add anyway');
+      const oldN = sel.rows.filter((r) => skuOld(r)).length;
+      if (oldN > 0) toast('⏱ Outdated price on this card. Adding re-prices every copy. Check the banner, then Enter');
       else if (finishes().length === 1 && parseFloat(sel.price) > 0) addToQueue();
       else toast(finishes().length > 1 ? 'Pick a finish, then Enter' : 'Enter a price, then Enter');
     }
@@ -882,19 +894,33 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     s.outlierOK = false;
     renderEntry(focusedId());
   }
-  const skuOwn = (r) => L.splitOwn(r.qty || 0, tonight.bySku.get(r.sku) || 0);
-  const qMark = (o) => (o.pre ? `<i class="q pre">×${o.pre}</i>` : '') + (o.tn ? `<i class="q tn">+${o.tn}</i>` : '');
-  function ownBannerHTML(rows) {
-    let pre = 0, tn = 0;
-    const preBits = [], tnBits = [];
+  // A listing with stock whose price is outdated -> {days}, else null.
+  const skuOld = (r) => (invRef && r.qty > 0 && invRef.isOld(r.sku) ? { days: invRef.ageDays(r.sku) } : null);
+  const skuTn = (r) => Math.min(r.qty || 0, tonight.bySku.get(r.sku) || 0);
+  function qMark(rows) {
+    let oldN = 0, days = 0, tn = 0;
     for (const r of rows) {
-      const o = skuOwn(r);
+      const o = skuOld(r);
+      if (o) { oldN++; days = Math.max(days, o.days); }
+      tn += skuTn(r);
+    }
+    return (oldN ? `<i class="q old">${days}d</i>` : '') + (tn ? `<i class="q tn">+${tn}</i>` : '');
+  }
+  function ownBannerHTML(rows) {
+    const oldBits = [], tnBits = [];
+    let tn = 0;
+    for (const r of rows) {
       const label = `${r.cond || r.name}${r.finish && r.finish !== 'Normal' ? ' ' + r.finish : ''}`;
-      if (o.pre) { pre += o.pre; preBits.push(`${label} ×${o.pre}`); }
-      if (o.tn) { tn += o.tn; tnBits.push(`${label} ×${o.tn}`); }
+      const o = skuOld(r);
+      if (o) {
+        const ref = L.refPrice(r);
+        oldBits.push(`${label} · price set ${o.days} days ago · $${L.fmt(r.price)}${ref ? ` (market $${L.fmt(ref)})` : ''}`);
+      }
+      const t = skuTn(r);
+      if (t) { tn += t; tnBits.push(`${label} ×${t}`); }
     }
     return (
-      (pre ? `<div class="banner pre"><b>⚠ Already listed before tonight · ×${pre}</b><span>${esc(preBits.join('  ·  '))}</span><em>If this one came out of your live pile, it is already counted.</em></div>` : '') +
+      (oldBits.length ? `<div class="banner old"><b>⏱ Outdated price · ${oldBits.length} listing${oldBits.length > 1 ? 's' : ''}</b>${oldBits.map((b) => `<span>${esc(b)}</span>`).join('')}<em>Adding a copy re-prices every copy of that listing to the price you enter.</em></div>` : '') +
       (tn ? `<div class="banner tn"><b>Added tonight · ×${tn}</b><span>${esc(tnBits.join('  ·  '))}</span></div>` : '')
     );
   }
@@ -910,8 +936,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const p = s.p;
     const head = `<div class="head"><div class="art"><img src="${img(p.id, 400)}" alt=""></div><div class="meta"><h2>${esc(p.n)}</h2><p>${esc(p.s)}</p><p>${esc(p.num ? '#' + p.num : '')}${p.r ? ' · ' + esc(p.r) : ''}</p>%OWN%</div></div>`;
     if (s.loading) {
-      const o0 = ownInfo(p.id); // known from the batch lookup, so the warning shows before the card's details arrive
-      const early = (o0.pre ? `<div class="banner pre"><b>⚠ Already listed before tonight · ×${o0.pre}</b><em>Loading details…</em></div>` : '') + (o0.tn ? `<div class="banner tn"><b>Added tonight · ×${o0.tn}</b></div>` : '');
+      const o0 = ownInfo(p.id), d0 = oldOf(p.id); // known from the inventory cache, so the warning shows before the card's details arrive
+      const early = (d0.n ? `<div class="banner old"><b>⏱ Outdated price · set ${d0.days} days ago</b><em>Loading details…</em></div>` : '') + (o0.tn ? `<div class="banner tn"><b>Added tonight · ×${o0.tn}</b></div>` : '');
       el.innerHTML = early + head.replace('%OWN%', '') + `
       <div class="lbl"><span>Quantity & price</span></div>
       <div class="fields">
@@ -931,16 +957,13 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const fins = finishes();
     const finChips =
       fins.length > 1
-        ? `<div class="lbl"><span>Finish</span><span>Alt + ← →</span></div><div class="chips">${fins.map((f) => {
-            const sum = s.rows.filter((r) => r.finish === f).reduce((a, r) => { const o = skuOwn(r); return { pre: a.pre + o.pre, tn: a.tn + o.tn }; }, { pre: 0, tn: 0 });
-            return `<div class="chip ${f === s.finish ? 'on' : ''}" data-fin="${esc(f)}"><b>${esc(f)}</b>${qMark(sum)}</div>`;
-          }).join('')}</div>`
+        ? `<div class="lbl"><span>Finish</span><span>Alt + ← →</span></div><div class="chips">${fins.map((f) => `<div class="chip ${f === s.finish ? 'on' : ''}" data-fin="${esc(f)}"><b>${esc(f)}</b>${qMark(s.rows.filter((r) => r.finish === f))}</div>`).join('')}</div>`
         : '';
     const hasConds = s.rows.some((r) => r.cond);
     const condChips = hasConds
       ? `<div class="lbl"><span>Condition</span><span>Alt + 1–5</span></div><div class="chips">${L.CONDS.map(([code, full], i) => {
           const r = s.rows.find((x) => x.finish === s.finish && x.cond === code);
-          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}" data-cond="${code}" title="${full}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark(skuOwn(r)) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}</small></div>`;
+          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}" data-cond="${code}" title="${full}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark([r]) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}</small></div>`;
         }).join('')}</div>`
       : '';
     el.innerHTML = `${ownBannerHTML(s.rows)}${head.replace('%OWN%', '')}
@@ -1079,6 +1102,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     // Stop the portal underneath from painting at all while we're on top (it's a heavy page).
     if (document.body) { document.body.dataset.tqaVis = document.body.style.visibility || ''; document.body.style.visibility = 'hidden'; }
     if (state.s.tab === 'inv') inv.onShow(); else $('q').focus();
+    inv.maybeSync(); // keeps price ages current for the search highlights too
     loadSets(state.s.cat).then(() => { if (setUI.open) renderSetList(); });
     if (state.s.setId && !state.pool && !state.loadingSet) refreshPool();
   }
@@ -1102,6 +1126,21 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const el = $('settings');
     el.hidden = !el.hidden;
     $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('nh').value = state.s.nightHour;
+    $('od').value = state.s.outdatedDays;
+    const pad = (n) => String(n).padStart(2, '0');
+    const bd = state.s.priceBaseline ? new Date(state.s.priceBaseline) : null;
+    $('pb').value = bd ? `${bd.getFullYear()}-${pad(bd.getMonth() + 1)}-${pad(bd.getDate())}` : '';
+  });
+  $('od').addEventListener('change', (e) => {
+    const d = parseInt(e.target.value, 10);
+    state.s.outdatedDays = d > 0 && d <= 3650 ? d : 30;
+    e.target.value = state.s.outdatedDays;
+    saveSettings(); inv.settingsChanged();
+  });
+  $('pb').addEventListener('change', (e) => {
+    const t = e.target.value ? new Date(e.target.value + 'T12:00:00').getTime() : 0;
+    state.s.priceBaseline = t > 0 && t <= Date.now() ? t : 0;
+    saveSettings(); inv.settingsChanged();
   });
   $('nh').addEventListener('change', (e) => {
     const h = parseInt(e.target.value, 10);
@@ -1254,6 +1293,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     postJSON, loadManage, fetchOwned, metaCache, manageHooks, queueListeners,
     enqueue, getTonight: () => tonight, saveSettings,
   });
+  invRef = inv;
+  inv.subscribe(() => paintAllOwn());
   function syncTab() {
     root.querySelector('.shell').dataset.tab = state.s.tab;
     root.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === state.s.tab));
@@ -1288,5 +1329,5 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   })();
 
   // handy for debugging from the console
-  window.__tqa = { state, openApp, closeApp, inv, setTab, owned };
+  window.__tqa = { state, openApp, closeApp, inv, setTab, owned, manageCache };
 })();

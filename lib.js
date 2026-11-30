@@ -260,7 +260,8 @@
       if (f.conds && f.conds.size && !f.conds.has(r.cond)) return false;
       if (f.finish && r.finish !== f.finish) return false;
       if (f.line && r.line !== f.line) return false;
-      if (f.scope && f.scope !== 'all') {
+      if (f.scope === 'old' && !(f.oldSet && f.oldSet.has(r.sku))) return false;
+      if (f.scope && f.scope !== 'all' && f.scope !== 'old') {
         const t = Math.min(r.qty, tn.get(r.sku) || 0);
         if (f.scope === 'tonight' && !(t > 0)) return false;
         if (f.scope === 'before' && !(r.qty - t > 0)) return false;

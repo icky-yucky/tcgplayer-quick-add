@@ -24,24 +24,24 @@ After editing any file here, click the reload arrow on the extension card, then 
    You don't have to wait for prices to load: qty is editable straight away, and an Enter pressed while it loads adds the card the moment prices arrive (single-finish cards only; if there's a finish to choose it waits for you).
 4. Cards save in the background (up to 3 at a time, never two for the same card). Each save is re-read from TCGplayer to confirm it landed.
 
-### Already listed? It tells you
+### Outdated prices light up (search and inventory)
 
-Because it can mix live inventory with a pile you haven't sorted yet, every result is checked against what you currently list (one quick lookup per set):
+- **Red glow, "⏱ 52d old"**: one of your listings of that card has a price that was set more than 30 days ago. The panel shows a red banner with each outdated listing (age, your price, market), and the condition chip carries the age. Change the number of days in the gear menu.
+- **Green, "Tonight ×N"**: you added that card earlier tonight with this tool. "Tonight" means since the most recent 6 AM (also in the gear menu).
+- Type-ahead (Enter before prices load) never auto-adds onto an outdated listing. Adding onto a listing re-prices every copy of it to the price you enter.
 
-- **Red glow, "Listed ×N"**: that card was already in your inventory *before tonight*. If the copy in your hand came out of your live pile, it is already counted, so think twice before adding it. The panel shows a red banner with the exact conditions and finishes.
-- **Green, "Tonight ×N"**: you added that card earlier tonight with this tool.
-- Type-ahead (Enter before prices load) never auto-adds a card that was listed before tonight.
+**How the age is known.** TCGplayer doesn't record when a price was set, so this tool keeps its own record. The first time it sees a price it dates it to the date you give under "Current prices were set on" (gear menu, or the prompt at the top of the Inventory tab), or to today if you haven't said. The clock restarts whenever it sees the price change, or you add a card or reprice through the tool. A quantity-only edit doesn't restart it. Click a red pill (or use **Mark prices current**) to say you've reviewed a price and want to clear the flag.
 
-"Tonight" means since the most recent 6 AM (change the hour in the gear menu). It is worked out from your own add history in this browser, so cards added to your inventory by other means count as "before tonight".
+The highlights in search rely on the inventory being read, which happens automatically in the background when you open the overlay (and is cached).
 
 ## Inventory tab
 
 Press **Alt+I** (or click Inventory). The first time it reads everything you list (a minute or two, a few cards at a time, with a progress bar), then keeps it cached. Press **Sync** any time to refresh.
 
 - **Table** with one row per listing: card, condition and finish, qty, your price, market, lowest, how far off market you are, and total value.
-- **Search, filters and sorting**: name or number, condition, finish, game, and **All / Tonight / Before tonight**. Sort by name, set, price, quantity, value, or how far over or under market you are.
+- **Search, filters and sorting**: name or number, condition, finish, game, and **All / Outdated / Tonight**. Outdated rows are tinted red with a clickable "⏱ 52d old" pill, and the red "outdated" count above the table jumps to them. Sort by oldest price, name, set, price, quantity, value, or how far over or under market you are.
 - **Edit in place**: change a qty or price and press **Enter** (it moves to the next row). **Esc** cancels. Odd prices (more than 3x from market) ask you to confirm.
-- **Bulk**: tick rows, then **Reprice** to a percentage of market or lowest listing (never below your minimum), or **Set qty to 0**. Both ask for a second click to confirm.
+- **Bulk**: tick rows, then **Reprice** to a percentage of market or lowest listing (never below your minimum), **Mark prices current**, or **Set qty to 0**. Reprice and removal ask for a second click to confirm.
 - Every change goes through the same save queue as adding cards, and is re-read from TCGplayer to confirm it landed.
 
 ## Keys
@@ -57,7 +57,7 @@ Press **Alt+I** (or click Inventory). The first time it reads everything you lis
 | `Tab` | Qty ↔ price |
 | `Esc` | Back to search, then close |
 
-The gear icon sets your pricing rule (percent of market or lowest, minimum price, default condition) and when "tonight" starts.
+The gear icon sets your pricing rule (percent of market or lowest, minimum price, default condition), when "tonight" starts, after how many days a price is outdated, and when your current prices were set.
 If a price is more than 3x away from market you are asked to press Enter a second time.
 
 ## Dry run vs Live
