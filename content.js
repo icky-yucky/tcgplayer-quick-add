@@ -43,6 +43,7 @@
     tab: 'add', // add | inv | buy
     sellerTab: 'add', // the seller tab to return to
     nightHour: 6, // "tonight" starts at the most recent 6:00 AM
+    sessionFrom: 0, // backdated session start (epoch ms); 0 = automatic (the most recent nightHour)
     outdatedDays: 30, // a price set longer ago than this is "outdated"
     priceBaseline: 0, // when your existing prices were last set (epoch ms; 0 = unknown, count from first sight)
     baseDismissed: false,
@@ -157,7 +158,9 @@
 
   // "Tonight" = since the most recent 6 AM. What you added tonight (via this tool) is calm; what was already listed before is urgent.
   let tonight = { byProduct: new Map(), bySku: new Map() };
-  const recomputeTonight = () => { tonight = L.tonightMaps(state.queue, L.tonightStart(state.s.nightHour)); };
+  // The session starts at the most recent 6 AM, unless you backdated it (the line under "This session").
+  const sessionStart = () => (state.s.sessionFrom > 0 ? state.s.sessionFrom : L.tonightStart(state.s.nightHour));
+  const recomputeTonight = () => { tonight = L.tonightMaps(state.queue, sessionStart()); };
   const ownInfo = (id) => L.splitOwn(owned.get(id) || 0, tonight.byProduct.get(id) || 0);
   // Red = a listing's price is outdated (set more than N days ago); green = you added it tonight.
   let invRef = null; // the inventory module, which keeps track of price ages
@@ -677,9 +680,21 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .keys{margin-top:12px;color:var(--dim);font-size:12px;display:flex;gap:12px;flex-wrap:wrap}
 .sk{border-radius:10px;background:linear-gradient(90deg,#171b26 25%,#202638 50%,#171b26 75%);background-size:200% 100%;animation:sh 1.2s infinite linear}
 @keyframes sh{to{background-position:-200% 0}}
-.qhead{padding:16px 16px 10px;display:flex;justify-content:space-between;align-items:baseline}
+.qhead{padding:16px 16px 6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px 10px}
 .qhead h3{margin:0;font-size:14px}
-.qhead small{color:var(--mute)}
+.qhead small{color:var(--mute);font-variant-numeric:tabular-nums}
+.qt{display:flex;align-items:center;gap:8px}
+.iconbtn{display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--mute);cursor:pointer}
+.iconbtn:hover:not(:disabled){color:var(--text);border-color:rgba(255,255,255,.25)}
+.iconbtn:disabled{opacity:.35;cursor:default}
+.iconbtn svg{width:14px;height:14px}
+.iconbtn.busy svg{animation:spin .8s infinite linear}
+.since{padding:0 16px 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:var(--dim)}
+.since .lnk{background:none;border:0;padding:0;font:inherit;color:var(--mute);cursor:pointer;text-decoration:underline dotted}
+.since .lnk:hover{color:var(--text)}
+.since input{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:6px;font:inherit;padding:2px 4px;color-scheme:dark}
+.qi.old{opacity:.6}
+.qi .ts{color:var(--dim);font-size:10.5px;margin-left:6px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .stats{padding:0 16px 10px;display:flex;gap:8px;flex-wrap:wrap}
 .stat{font-size:12px;color:var(--mute);background:var(--panel2);border:1px solid var(--line);padding:3px 9px;border-radius:999px}
 .stat b{color:var(--text)}
@@ -825,7 +840,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <section class="col invview" id="invview"></section>
       <section class="buyview" id="buyview"></section>
       <section class="col queue">
-        <div class="qhead"><h3>This session</h3><small id="qtotal"></small></div>
+        <div class="qhead"><div class="qt"><h3>This session</h3><button type="button" class="iconbtn" id="checkall" title="Check all pending saves with TCGplayer" aria-label="Check all pending saves with TCGplayer"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.07"/><path d="M13.5 2.5v3h-3"/></svg></button><button type="button" class="iconbtn" id="exportcsv" title="Export every price you’ve entered as a CSV file" aria-label="Export prices as CSV"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8M4.8 7 8 10.2 11.2 7M2.5 13.5h11"/></svg></button></div><small id="qtotal"></small></div>
+        <div class="since"><span>Since</span><button type="button" class="lnk" id="since" title="Backdate this session to count earlier saves"></button><input type="datetime-local" id="sinceIn" hidden><button type="button" class="mini" id="sinceAuto" hidden title="Go back to starting at the usual hour">Auto</button></div>
         <div class="stats" id="stats"></div>
         <div class="qlist" id="qlist"></div>
       </section>
@@ -1494,6 +1510,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     enqueue({
       kind: 'entry', productId: s.p.id, name: s.p.n, set: s.p.s, num: s.p.num, sku: row.sku,
       cond: row.cond, finish: row.finish, condName: row.name, qty, price: +price.toFixed(2),
+      prev: row.price || 0, market: row.market || 0, low: row.low || 0, // kept so the CSV export can show what the price was set against
     });
     toast(have > 0
       ? `${s.p.n} · ${row.cond || row.name} · now ×${qty} (was ×${have}) · $${L.fmt(price)}`
@@ -1517,15 +1534,26 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     recomputeTonight();
     paintAllOwn();
     const q = state.queue;
-    const cnt = (st) => q.filter((x) => x.status === st).length;
-    const saved = q.filter((x) => (x.status === 'done' || x.status === 'dry') && x.kind !== 'set');
-    const addOf = (x) => (x.kind === 'entry' ? Math.max(0, x.delta || 0) : x.qty); // cards actually added
-    const cards = saved.reduce((n, x) => n + addOf(x), 0);
+    const t0 = sessionStart();
+    const inSess = (x) => (x.t || 0) >= t0;
+    const sq = q.filter(inSess); // only this session counts toward the totals; earlier saves stay listed, dimmed
+    const cnt = (st) => sq.filter((x) => x.status === st).length;
+    const saved = sq.filter((x) => (x.status === 'done' || x.status === 'dry') && x.kind !== 'set');
+    const addOf = (x) => (x.kind === 'entry' ? Math.max(0, x.delta || 0) : x.qty); // copies actually added
+    const copies = saved.reduce((n, x) => n + addOf(x), 0);
+    const cards = new Set(saved.filter((x) => addOf(x) > 0).map((x) => x.productId)).size; // different cards
     const value = saved.reduce((n, x) => n + addOf(x) * x.price, 0);
-    $('qtotal').textContent = q.length ? `${cards} cards · $${value.toFixed(2)}` : '';
+    $('qtotal').textContent = q.length ? `${cards} card${cards === 1 ? '' : 's'} · ${copies} cop${copies === 1 ? 'y' : 'ies'} · $${value.toFixed(2)}` : '';
     $('stats').innerHTML = q.length
       ? `<span class="stat"><b>${cnt('done') + cnt('dry')}</b> ${cnt('dry') && !cnt('done') ? 'dry-run' : 'saved'}</span><span class="stat"><b>${cnt('pending') + cnt('saving')}</b> in flight</span>${cnt('verifying') ? `<span class="stat"><b>${cnt('verifying')}</b> checking</span>` : ''}${cnt('unconfirmed') ? `<span class="stat" style="color:var(--warn)"><b>${cnt('unconfirmed')}</b> unconfirmed</span>` : ''}${cnt('error') ? `<span class="stat" style="color:var(--err)"><b>${cnt('error')}</b> need attention</span>` : ''}`
       : '';
+    const sb = $('since');
+    sb.textContent = fmtT(t0, true) + (state.s.sessionFrom > 0 ? ' (backdated)' : '');
+    $('sinceAuto').hidden = !(state.s.sessionFrom > 0) || !$('sinceIn').hidden;
+    const waiting = q.filter(isWaiting).length;
+    const ca = $('checkall');
+    if (!checkingAll) ca.disabled = !waiting;
+    ca.title = waiting ? `Check all pending saves with TCGplayer (${waiting})` : 'Nothing waiting to be checked';
     // Keyed update: only rows whose status/message changed are rebuilt, so nothing re-animates or reloads images.
     const list = $('qlist');
     if (!q.length) {
@@ -1537,7 +1565,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       list.querySelector('.empty')?.remove();
       const items = q.slice(0, 200);
       items.forEach((x, i) => {
-        const sig = x.status + '|' + x.msg + '|' + x.qty + '|' + x.price + '|' + !!x.sent + '|' + (x.kind || '') + '|' + (x.status === 'verifying' ? x.verifyAt : '');
+        const old = !inSess(x);
+        const sig = x.status + '|' + x.msg + '|' + x.qty + '|' + x.price + '|' + !!x.sent + '|' + (x.kind || '') + '|' + (x.status === 'verifying' ? x.verifyAt : '') + '|' + old;
         let el = qEls.get(x.id);
         if (!el) {
           el = document.createElement('div');
@@ -1547,7 +1576,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
           if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
           return;
         }
-        el.className = 'qi ' + x.status;
+        el.className = 'qi ' + x.status + (old ? ' old' : '');
         el.title = IS_STORE ? 'Click to open this card again' : '';
         el.innerHTML = qiHTML(x);
         el.dataset.sig = sig;
@@ -1560,6 +1589,75 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   }
   const queueListeners = [];
   const qEls = new Map();
+  /** "1:07 AM" for today, "Nov 29, 11:42 PM" for other days. `long` says "today 6:00 AM" for the header line. */
+  function fmtT(t, long) {
+    const d = new Date(t), now = new Date();
+    const tm = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return long ? 'today ' + tm : tm;
+    return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ', ' + tm;
+  }
+  // Saves TCGplayer hasn't confirmed yet (waiting out the minute, still lagging, or couldn't be reached).
+  const isWaiting = (x) => x.status === 'verifying' || x.status === 'unconfirmed' || (x.status === 'error' && x.sent);
+  /** Every price you've entered through this tool (the saved log, oldest first) as CSV text. */
+  function buildCsv(items) {
+    const cell = (v) => {
+      let s = v == null ? '' : String(v);
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // keep a spreadsheet from running a card name as a formula
+      return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const money = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v).toFixed(2) : '');
+    const t0 = sessionStart();
+    const kindOf = (x) => (x.kind === 'set' ? 'Inventory edit' : 'Add / update');
+    const statusOf = (x) => ({ done: 'Saved', dry: 'Dry run (not sent)', verifying: 'Sent, checking', unconfirmed: 'Sent, unconfirmed' }[x.status] || x.status);
+    const head = ['Date', 'Time', 'This session', 'Action', 'Status', 'Card', 'Set', 'Number', 'Finish', 'Condition', 'Quantity', 'Copies added', 'Price entered', 'Previous price', 'Market price', 'Lowest listing', 'Product ID', 'SKU', 'Link'];
+    const rows = items.slice().sort((a, b) => (a.t || 0) - (b.t || 0)).map((x) => {
+      const d = new Date(x.t || 0), p = (n) => String(n).padStart(2, '0');
+      const added = x.kind === 'entry' ? Math.max(0, x.delta || 0) : x.kind === 'set' ? '' : x.qty;
+      return [
+        x.t ? `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` : '', x.t ? `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}` : '',
+        (x.t || 0) >= t0 ? 'yes' : 'no', kindOf(x), statusOf(x), x.name, x.set, x.num, x.finish || 'Normal', x.cond || x.condName, x.qty, added,
+        money(x.price), money(x.prev), money(x.market), money(x.low), x.productId, x.sku, x.productId ? 'https://www.tcgplayer.com/product/' + x.productId : '',
+      ].map(cell).join(',');
+    });
+    return [head.join(','), ...rows].join('\r\n') + '\r\n';
+  }
+  function exportCsv() {
+    const items = state.queue.filter((x) => x.status === 'done' || x.status === 'dry' || x.status === 'verifying' || x.status === 'unconfirmed');
+    if (!items.length) { toast('No prices to export yet.'); return; }
+    const csv = '\uFEFF' + buildCsv(items); // BOM so Excel reads the card names correctly
+    const d = new Date(), p = (n) => String(n).padStart(2, '0');
+    const name = `tcgplayer-prices-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.csv`;
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.style.display = 'none';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`Exported ${items.length} price${items.length === 1 ? '' : 's'} to ${name}`);
+    return csv;
+  }
+  let checkingAll = false;
+  /** The refresh button: ask TCGplayer about every pending save now (three at a time), without waiting out the minute. */
+  async function checkAll() {
+    if (checkingAll) return;
+    const todo = state.queue.filter(isWaiting);
+    if (!todo.length) { toast('Nothing is waiting to be checked.'); return; }
+    checkingAll = true;
+    const b = $('checkall'); b.disabled = true; b.classList.add('busy');
+    const total = todo.length;
+    const worker = async () => {
+      for (let it = todo.shift(); it; it = todo.shift()) {
+        if (checking.has(it.id)) continue; // the clock is already checking this one
+        if (it.status === 'verifying') {
+          checking.add(it.id);
+          try { await runVerify(it); } finally { checking.delete(it.id); }
+        } else { await recheck(it); }
+      }
+    };
+    try { await Promise.all([worker(), worker(), worker()]); }
+    finally { checkingAll = false; b.classList.remove('busy'); renderQueue(); }
+    const left = state.queue.filter(isWaiting).length;
+    toast(left ? `Checked ${total}. ${left} still waiting on TCGplayer.` : `Checked ${total}. All confirmed.`);
+  }
   function qiHTML(x) {
     const icon = { pending: '', saving: '', verifying: '', done: '✓', dry: '◌', unconfirmed: '?', error: '!' }[x.status];
     const cls = { done: 'o', dry: 'w', unconfirmed: 'w', error: 'e' }[x.status] || '';
@@ -1571,7 +1669,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       : x.msg ? `<div class="msg ${cls}">${esc(x.msg)}</div>` : '';
     return `<div class="st ${x.status}">${icon}</div><img loading="lazy" decoding="async" src="${img(x.productId, 75)}" alt="">
       <div class="grow"><div class="t">${esc(x.name)}</div>
-      <div class="m">${x.kind === 'set' ? '<b class="ek">EDIT</b> ' : ''}${esc(x.cond || x.condName)}${x.finish && x.finish !== 'Normal' ? ' · ' + esc(x.finish) : ''} · ×${x.qty} · $${L.fmt(x.price)}</div>
+      <div class="m">${x.kind === 'set' ? '<b class="ek">EDIT</b> ' : ''}${esc(x.cond || x.condName)}${x.finish && x.finish !== 'Normal' ? ' · ' + esc(x.finish) : ''} · ×${x.qty} · $${L.fmt(x.price)}${x.t ? `<span class="ts" title="${esc(new Date(x.t).toLocaleString())}">${fmtT(x.t)}</span>` : ''}</div>
       ${msg}</div>${act}`;
   }
 
@@ -1780,6 +1878,27 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     }
   });
 
+  $('checkall').addEventListener('click', checkAll);
+  $('exportcsv').addEventListener('click', exportCsv);
+  // Backdate the session: pick when it started so earlier saves count in the totals and the "tonight" markers.
+  const sinceIn = $('sinceIn');
+  const toLocalInput = (t) => { const d = new Date(t), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; };
+  $('since').addEventListener('click', () => {
+    sinceIn.max = toLocalInput(Date.now());
+    sinceIn.value = toLocalInput(sessionStart());
+    sinceIn.hidden = false; $('since').hidden = true; $('sinceAuto').hidden = true;
+    sinceIn.focus();
+    try { sinceIn.showPicker && sinceIn.showPicker(); } catch (e) { /* needs a user gesture in some browsers */ }
+  });
+  const closeSince = () => { sinceIn.hidden = true; $('since').hidden = false; renderQueue(); };
+  sinceIn.addEventListener('change', () => {
+    const t = sinceIn.value ? new Date(sinceIn.value).getTime() : 0;
+    if (t > 0 && t <= Date.now()) { state.s.sessionFrom = t; saveSettings(); closeSince(); }
+  });
+  sinceIn.addEventListener('blur', () => { if (!sinceIn.hidden) closeSince(); });
+  sinceIn.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeSince(); } });
+  $('sinceAuto').addEventListener('click', () => { state.s.sessionFrom = 0; saveSettings(); renderQueue(); });
+
   $('qlist').addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
     if (b) {
@@ -1929,5 +2048,5 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   })();
 
   // handy for debugging from the console
-  window.__tqa = { state, openApp, closeApp, inv, buy, setTab, owned, manageCache, sendToBuyer, myTabId };
+  window.__tqa = { state, openApp, closeApp, inv, buy, setTab, owned, manageCache, sendToBuyer, myTabId, renderQueue, getTonight: () => tonight };
 })();

@@ -453,7 +453,7 @@ button.op.old:hover{filter:brightness(1.12)}
       const key = qty + '|' + price.toFixed(2);
       if (rowEl.dataset.sent === key && inflight.has(r.sku)) return;
       rowEl.dataset.sent = key;
-      ctx.enqueue({ kind: 'set', productId: r.pid, name: r.n, set: r.s, num: r.num, sku: r.sku, cond: r.cond, finish: r.finish, condName: r.name, qty, price: +price.toFixed(2) });
+      ctx.enqueue({ kind: 'set', productId: r.pid, name: r.n, set: r.s, num: r.num, sku: r.sku, cond: r.cond, finish: r.finish, condName: r.name, qty, price: +price.toFixed(2), prev: r.price, market: r.market, low: r.low });
       inflight.add(r.sku);
       rowEl.classList.add('pend');
     }
@@ -506,7 +506,7 @@ button.op.old:hover{filter:brightness(1.12)}
       if (!changes.length) { toast('Nothing to change: prices already match, or there is no market data.'); return; }
       arm('apply', q$('.iv-apply'), `Confirm ${changes.length} price change${changes.length > 1 ? 's' : ''}`, () => {
         for (const [r, p] of changes) {
-          ctx.enqueue({ kind: 'set', productId: r.pid, name: r.n, set: r.s, num: r.num, sku: r.sku, cond: r.cond, finish: r.finish, condName: r.name, qty: r.qty, price: p });
+          ctx.enqueue({ kind: 'set', productId: r.pid, name: r.n, set: r.s, num: r.num, sku: r.sku, cond: r.cond, finish: r.finish, condName: r.name, qty: r.qty, price: p, prev: r.price, market: r.market, low: r.low });
           inflight.add(r.sku);
         }
         toast(`Queued ${changes.length} price change${changes.length > 1 ? 's' : ''}`);
@@ -518,7 +518,7 @@ button.op.old:hover{filter:brightness(1.12)}
       if (!rows.length) return;
       arm('zero', q$('.iv-zero'), `Confirm: set ${rows.length} to qty 0`, () => {
         for (const r of rows) {
-          ctx.enqueue({ kind: 'set', productId: r.pid, name: r.n, set: r.s, num: r.num, sku: r.sku, cond: r.cond, finish: r.finish, condName: r.name, qty: 0, price: r.price });
+          ctx.enqueue({ kind: 'set', productId: r.pid, name: r.n, set: r.s, num: r.num, sku: r.sku, cond: r.cond, finish: r.finish, condName: r.name, qty: 0, price: r.price, prev: r.price, market: r.market, low: r.low });
           inflight.add(r.sku);
         }
         toast(`Queued ${rows.length} removal${rows.length > 1 ? 's' : ''}`);

@@ -38,6 +38,14 @@ TCGplayer's database is slow to show a change, so a save isn't re-read right awa
 
 Items still being confirmed count toward "Tonight", so a card isn't entered twice while it waits. They survive closing the page, and checking resumes when you reopen it.
 
+### The This session list
+
+- **Check all** (the round refresh icon next to the title) asks TCGplayer about every pending save right now, three at a time, without waiting out the minute: saves still being checked, unconfirmed ones, and ones that couldn't be reached. It spins while it works and says how many are still waiting. It's greyed out when nothing is pending.
+- Each item shows a small **timestamp** (the time today, or the date and time for other days).
+- The top right shows **cards · copies · value**, for example `34 cards · 41 copies · $212.50` (cards = different cards, copies = total quantity added).
+- The session starts at the most recent 6 AM (the "Tonight" hour in settings). The line under the title says when (**Since today 6:00 AM**). Click it to **backdate** the session: pick an earlier date and time and everything saved since then counts in the totals and in the green "Tonight" markers. Older items stay in the list, dimmed. **Auto** goes back to the normal start.
+- **Export CSV** (the download icon) saves every price you've entered with this tool, including earlier days, as `tcgplayer-prices-YYYY-MM-DD.csv`: date, time, whether it was this session, action, status, card, set, number, finish, condition, quantity, copies added, the price you entered, the price it replaced, TCGplayer's market price and lowest listing at the time, product ID, SKU and a link. Handy for giving a price list to someone (or something) to review later. It covers the last 1,000 saves kept in the log. Prices saved by older versions have blank "previous / market / lowest" columns.
+
 ### What you list now
 
 Every card in the search results carries a line like **you list H NM ×2 · LP ×1** (a letter for the printing when a card has more than one). Opening a card shows a **You list now** box with a pill for each condition and printing you have (**NM ×2 $3.00**); click one to jump to it. The printing chips show **×3 listed** and the condition chips show **· ×2**, and a card you don't list says so.
