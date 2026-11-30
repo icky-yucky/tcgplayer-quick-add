@@ -551,7 +551,7 @@ COLUMNS
 - Market: TCGplayer's market price for that exact card, finish and condition (the average of recent sales).
 - Lowest: the lowest listing price right now for that card, finish and condition (shipping not included).
 - Last sold: the last completed sale. TCGplayer counts it as price plus shipping, so on cheap cards it can read high.
-- Price age (days): about how long since I last changed the price. Blank means unknown. Anything over ${x.outdated} days deserves a closer look first.
+- Price age (days): about how long since I last changed the price. Blank means unknown. It is only a hint: an old age does not mean the card is slow or the price is wrong, so do not read demand into it.
 - New price: starts out equal to Your price. This is the column you edit.
 - Reason: a few words on why you changed it. Leave it blank when you leave the price alone.
 

@@ -89,7 +89,7 @@
     const { L, state, store, esc, img, toast, mount, inv } = ctx;
     const PER_FILE = 700; // rows per exported file, so each one fits comfortably in one chat message
     const S = {
-      opts: { goal: 'balanced', scope: 'all', floor: 0.05, maxMove: 25, noise: 3, part: 1, level: 3, discount: 5, premium: 0.25, shipRate: 0.99, postage: 0.84, postageTracked: 4.29 },
+      opts: { goal: 'balanced', scope: 'fresh', floor: 0.05, maxMove: 25, noise: 3, part: 1, level: 3, discount: 5, premium: 0.25, shipRate: 0.99, postage: 0.84, postageTracked: 4.29 },
       prompt: '', promptEdited: false,
       text: '', name: '', parsed: null, diff: null, ov: new Map(), // ov: sku -> true/false (rows you switched on or off)
       filter: 'all', sort: 'impact', shown: 100, armed: null,
@@ -103,7 +103,7 @@
         <section class="rp-card" id="rp-s1">
           <div class="rp-h"><span class="rp-n">1</span><b>Export for your AI assistant</b><small>your in-stock listings with market, lowest and last-sold prices</small></div>
           <div class="rp-grid">
-            <label>Listings<select id="rp-scope"><option value="all">All in stock</option><option value="old">Outdated prices only</option></select></label>
+            <label>Listings<select id="rp-scope"><option value="fresh">Re-checked only</option><option value="all">Everything in stock</option><option value="old">Outdated prices only</option></select></label>
             <label>Goal<select id="rp-goal"><option value="balanced">Balanced</option><option value="faster">Sell faster</option><option value="margin">Protect margin</option><option value="tiers">Wide net: market-based (cart optimizer)</option></select></label>
             <label>Never below $<input id="rp-floor" inputmode="decimal"></label>
             <label id="rp-lb-disc" hidden>Under market by %<input id="rp-disc" inputmode="decimal"></label>
@@ -189,7 +189,8 @@
       if (!a || (!a.k && !(state.s.priceBaseline > 0))) return ''; // never seen to change and no baseline: unknown
       return inv.ageDays(sku);
     };
-    const scoped = () => rowsAll().filter((r) => S.opts.scope !== 'old' || inv.isOld(r.sku));
+    // "Re-checked only" leaves out listings still flagged outdated: those are cards whose old data you haven't re-entered yet, so their price, quantity and age say nothing reliable.
+    const scoped = () => rowsAll().filter((r) => S.opts.scope === 'old' ? inv.isOld(r.sku) : S.opts.scope === 'all' ? true : !inv.isOld(r.sku));
     const parts = () => Math.max(1, Math.ceil(scoped().length / PER_FILE));
     function partRows() {
       const all = scoped().sort(L.SORTS.set);
@@ -245,8 +246,10 @@
       renderCap(); renderMath();
       const rows = rowsAll(), sc = scoped(), n = parts();
       const oldN = rows.filter((r) => inv.isOld(r.sku)).length;
-      $q('#rp-scope').options[0].textContent = `All in stock (${rows.length})`;
-      $q('#rp-scope').options[1].textContent = `Outdated prices only (${oldN})`;
+      const opt = (v) => [...$q('#rp-scope').options].find((o) => o.value === v);
+      opt('fresh').textContent = `Re-checked only (${rows.length - oldN})`;
+      opt('all').textContent = `Everything in stock (${rows.length})`;
+      opt('old').textContent = `Outdated prices only (${oldN})`;
       const pw = $q('#rp-partwrap'), ps = $q('#rp-part');
       pw.hidden = n < 2;
       if (n > 1) ps.innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i + 1}">Part ${i + 1} of ${n} (rows ${i * PER_FILE + 1}–${Math.min(sc.length, (i + 1) * PER_FILE)})</option>`).join('');
