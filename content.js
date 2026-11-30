@@ -37,6 +37,7 @@
     shaveCent: false, // if the % leaves the price unchanged, take 1 cent off (never below 1 cent)
     ownedFirst: true, // cards you already list come first in search results
     defaultCond: 'NM',
+    defaultFinish: '', // '' = whatever the card lists first
     view: 'grid', // grid | list
     tab: 'add', // add | inv | buy
     sellerTab: 'add', // the seller tab to return to
@@ -79,7 +80,7 @@
     results: [], // current visible results
     active: 0,
     q: '',
-    globalBusy: false,
+    globalBusy: false, numTok: 0,
     searchErr: '',
     sel: null, // selected card + entry form
     queue: [],
@@ -227,7 +228,22 @@
     }
     const sorted = L.sortByNumber(all);
     setCache.set(key, sorted);
+    noteSetTotal(key, sorted);
     return sorted;
+  }
+
+  // Which printed total each set has ("/103"), learned as sets are read, so a bare "073/103" can go straight to the right sets.
+  const setTotals = new Map(); // `${cat}:${setId}` -> "103" (or '' when the set's cards have no total)
+  let totalsT = 0;
+  function noteSetTotal(key, list) {
+    const c = new Map();
+    for (const p of list) { const d = zkey(String(p.num || '').split('/')[1]); if (d) c.set(d, (c.get(d) || 0) + 1); }
+    let best = '', n = 0;
+    for (const [d, k] of c) if (k > n) { best = d; n = k; }
+    if (setTotals.get(key) === best) return;
+    setTotals.set(key, best);
+    clearTimeout(totalsT);
+    totalsT = setTimeout(() => store.set('setTotals', Object.fromEntries(setTotals)), 2000);
   }
 
   let globalCtl = null;
@@ -248,7 +264,7 @@
   const zkey = (s) => String(s || '').toLowerCase().replace(/^0+(?=\d)/, '');
   function parseNumberQuery(raw) {
     const q = String(raw || '').trim().replace(/^#\s*/, '');
-    const NUM = '([A-Za-z]{0,4}\\d{1,3}[A-Za-z]{0,2})(?:\\s*\\/\\s*([A-Za-z]{0,4}\\d{1,3}))?';
+    const NUM = '([A-Za-z]{0,4}\\d{1,3}[A-Za-z]{0,2})(?:\\s*\\/\\s*([A-Za-z]{0,4}\\d{1,4}))?';
     // "sv02 63", "jangmo-o 073/103", "63"
     let m = new RegExp('^(?:(.+?)\\s+)?#?' + NUM + '$').exec(q);
     if (m) return { words: (m[1] || '').trim(), num: m[2], total: m[3] || '' };
@@ -302,7 +318,32 @@
     }
     return out.slice(0, 8);
   }
-  async function numberLookup(nq) {
+  /** A bare "073/103": read every set that might hold it (sets known to have /103 first, then ones not looked at yet). */
+  async function scanSets(nq, tok, onPartial) {
+    const cat = state.s.cat, want = L.numKey(nq.num), den = zkey(nq.total);
+    const first = [], rest = [];
+    for (const s of state.sets) {
+      const t = setTotals.get(cat + ':' + s.id);
+      if (t === den) first.push(s); else if (t === undefined) rest.push(s);
+    }
+    const queue = first.concat(rest);
+    const out = [];
+    let i = 0, done = 0;
+    const worker = async () => {
+      while (i < queue.length && tok === state.numTok) {
+        const s = queue[i++];
+        const pool = await loadSetProducts(cat, s.id).catch(() => []);
+        done++;
+        if (tok !== state.numTok) return;
+        const found = pool.filter((c) => L.numKey(c.num) === want && zkey(String(c.num || '').split('/')[1]) === den);
+        if (found.length) out.push(...found);
+        onPartial(out.slice(), done, queue.length);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    return out;
+  }
+  async function numberLookup(nq, tok, onPartial) {
     const cat = state.s.cat;
     await loadSets(cat);
     const sets = nq.words ? matchSets(nq.words) : knownSets();
@@ -319,6 +360,14 @@
         }
       }
     }
+    if (!nq.words && nq.total && state.sets.length) {
+      // number and total, no name: it can be in any set. Show what the sets you use hold, then (once typing pauses) read the rest.
+      if (out.length && onPartial) onPartial(out.slice(), 0, 0);
+      await new Promise((r) => setTimeout(r, 450));
+      if (tok !== state.numTok) return { handled: true, results: out, hint: '' };
+      const all = await scanSets(nq, tok, onPartial || (() => {}));
+      return { handled: true, results: all, hint: all.length ? '' : `No card ${numLabel} in any set.` };
+    }
     if (nq.words && !out.length) {
       // not a set name (or nothing with that number in it): treat the words as the card's name
       out = await nameNumberSearch(nq);
@@ -329,11 +378,12 @@
     const where = sets.map((s) => s.name).join(', ');
     return { handled: true, results: out, hint: out.length ? '' : `No card ${numLabel} in ${where}.${nq.words ? '' : ' Add the card’s name or set to look further, like “jangmo-o ' + nq.num + (nq.total ? '/' + nq.total : '') + '”.'}` };
   }
-  async function smartSearch(q) {
+  async function smartSearch(q, onPartial) {
     state.numHint = '';
+    const tok = ++state.numTok; // a newer search stops an older one that is still reading sets
     const nq = parseNumberQuery(q);
     if (nq) {
-      const r = await numberLookup(nq);
+      const r = await numberLookup(nq, tok, onPartial);
       if (r.handled) { state.numHint = r.hint; return r.results; }
     }
     return globalSearch(q); // not a number: plain name search
@@ -585,6 +635,7 @@ input.txt::placeholder{color:var(--dim)}
 .badge{font-size:11px;font-weight:700;color:var(--acc2);background:rgba(82,199,240,.12);border:1px solid rgba(82,199,240,.3);padding:2px 8px;border-radius:999px;flex:none}
 .empty{display:grid;place-items:center;text-align:center;color:var(--dim);padding:40px 24px;flex:1}
 .empty b{display:block;color:var(--mute);font-size:15px;margin-bottom:6px}
+.numprog{padding:7px 16px;border-top:1px solid var(--line);color:var(--acc2);font-size:12.5px;font-weight:600}
 .hint{padding:9px 16px;border-top:1px solid var(--line);color:var(--dim);font-size:12px;display:flex;gap:14px;flex-wrap:wrap}
 kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:rgba(255,255,255,.06);border:1px solid var(--line);padding:1px 6px;border-radius:6px}
 .entry{padding:18px;overflow:auto}
@@ -765,6 +816,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
             <button type="button" data-view="list" title="List (Alt+G)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="2.4" rx="1.1"/><rect x="1.5" y="6.8" width="13" height="2.4" rx="1.1"/><rect x="1.5" y="11.1" width="13" height="2.4" rx="1.1"/></svg></button>
           </div></div>
         <div class="results" id="results"></div>
+        <div class="numprog" id="numprog" hidden></div>
         <div class="hint"><span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> move</span><span><kbd>Enter</kbd> pick</span><span><kbd>Alt+G</kbd> grid / list</span><span><kbd>Esc</kbd> close</span></div>
       </section>
       <section class="col entry" id="entry"></section>
@@ -786,6 +838,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <div class="row">"Tonight" starts at (hour)<input id="nh" inputmode="numeric"></div>
       <div class="row">Price is outdated after (days)<input id="od" inputmode="numeric"></div>
       <div class="row">Current prices were set on<input id="pb" type="date" style="width:128px"></div>
+      <div class="row">Default finish<select id="df"><option value="">Card's first</option><option>Normal</option><option>Holofoil</option><option>Reverse Holofoil</option><option>1st Edition Normal</option><option>1st Edition Holofoil</option></select></div>
       <div class="row">Default condition<select id="dc"><option>NM</option><option>LP</option><option>MP</option><option>HP</option><option>DMG</option></select></div>
     </div>
     <div class="toast" id="toast"></div>
@@ -944,7 +997,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 
   /* ------------------------------------------------------------------ search + results */
   let gTimer;
+  const setProg = (t) => { const el = $('numprog'); if (el) { el.textContent = t; el.hidden = !t; } };
   function runSearch() {
+    setProg('');
     const q = state.q.trim();
     if (state.pool) {
       state.raw = L.rankPool(state.pool, q, q ? 300 : 5000);
@@ -960,11 +1015,22 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     state.globalBusy = true; renderResults();
     gTimer = setTimeout(async () => {
       try {
-        const res = await smartSearch(q);
+        // a number with a total ("073/103") may have to read many sets: show cards as they're found, with progress
+        const partial = (found, done, total) => {
+          if (state.q.trim() !== q) return;
+          setProg(total ? `Looking through every set… ${done} of ${total}` : '');
+          const cur = state.raw || [];
+          if (found.length === cur.length && found.every((p, i) => p === cur[i])) return;
+          state.raw = found; state.results = applyOwnedFirst(found); state.active = 0;
+          renderResults();
+        };
+        const res = await smartSearch(q, partial);
+        setProg('');
         if (state.q.trim() !== q) return;
         state.raw = res; state.results = applyOwnedFirst(res); state.active = 0; state.searchErr = '';
         refreshOwned(res.map((p) => p.id));
       } catch (e) {
+        setProg('');
         if (e.name === 'AbortError') return;
         state.searchErr = e.message; state.results = [];
       }
@@ -1161,7 +1227,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       if (state.sel !== sel) return;
       sel.rows = rows;
       const start = opts && opts.sku ? rows.find((r) => r.sku === opts.sku) : null;
-      sel.finish = start ? start.finish : rows[0].finish;
+      // open on your default finish (say Reverse Holofoil) when the card has it, otherwise the first one it lists
+      sel.finish = start ? start.finish : (rows.find((r) => state.s.defaultFinish && r.finish === state.s.defaultFinish) || rows[0]).finish;
       const wanted = start ? start.cond : sel.wantCond || state.s.defaultCond;
       const conds = rows.filter((r) => r.finish === sel.finish).map((r) => r.cond);
       sel.cond = conds.includes(wanted) ? wanted : conds[0];
@@ -1511,7 +1578,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   $('gear').addEventListener('click', () => {
     const el = $('settings');
     el.hidden = !el.hidden;
-    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('nh').value = state.s.nightHour; $('sc').checked = !!state.s.shaveCent; $('of').checked = !!state.s.ownedFirst;
+    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('df').value = state.s.defaultFinish || ''; $('nh').value = state.s.nightHour; $('sc').checked = !!state.s.shaveCent; $('of').checked = !!state.s.ownedFirst;
     $('od').value = state.s.outdatedDays;
     const pad = (n) => String(n).padStart(2, '0');
     const bd = state.s.priceBaseline ? new Date(state.s.priceBaseline) : null;
@@ -1540,6 +1607,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   $('pm').addEventListener('change', (e) => { state.s.priceMult = Math.max(1, Math.min(500, parseFloat(e.target.value) || 100)); e.target.value = state.s.priceMult; saveSettings(); });
   $('pmin').addEventListener('change', (e) => { state.s.minPrice = Math.max(0.01, parseFloat(e.target.value) || 0.01); e.target.value = state.s.minPrice; saveSettings(); });
   $('dc').addEventListener('change', (e) => { state.s.defaultCond = e.target.value; saveSettings(); });
+  $('df').addEventListener('change', (e) => { state.s.defaultFinish = e.target.value; saveSettings(); });
 
   $('game').addEventListener('change', async (e) => {
     state.s.cat = Number(e.target.value);
@@ -1783,6 +1851,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     for (const x of state.queue) {
       if (x.status === 'verifying' && x.sku && Date.now() - (x.sentAt || 0) < 5 * 60000) pendingSets.set(x.sku, { id: x.id, qty: x.expectQty, price: x.price, exp: (x.sentAt || Date.now()) + 5 * 60000 });
     }
+    const tot = await store.get('setTotals', {});
+    for (const [k, v] of Object.entries(tot)) setTotals.set(k, String(v));
     const fin = await store.get('finishes', {});
     for (const [k, v] of Object.entries(fin)) if (Array.isArray(v)) finKnown.set(Number(k), v);
     document.documentElement.appendChild(host);

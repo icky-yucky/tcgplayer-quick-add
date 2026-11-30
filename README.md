@@ -54,6 +54,7 @@ If you run the seller portal and tcgplayer.com side by side (a split window work
 
 - **In a set** (pick the set first): just type the number, `63`, `#63` or `063/193`. Matching numbers come first.
 - **Across all sets**: type a set and a number, like `sv02 63`, `paldea 63/193` or `base 4`. The set is found from its name or code. A bare number (`63`, `063/193`) looks in the sets you've been using lately, and a full `63/193` only keeps cards whose printed total matches.
+- **Just a number and total, no set or name** (`073/103`): the cards from the sets you use show first, then, once you stop typing for a moment, every set that could hold it is read (4 at a time, with "Looking through every set… 40 of 280" under the results) and matches appear as they're found. Each set's printed total is remembered, so the next time only sets with that total are read and the answer is nearly instant. A bare number without a total (`63`) still only looks in your recent sets, since it would match something in nearly every set.
 - **A card name and its number**, either order: `jangmo-o 073/103` or `073/103 jangmo-o`. When the words aren't a set, the name is searched and only the cards with that number are kept. (A bare `073/103` can only look in the sets you've used lately; add the name and it finds the card in any set.)
 - **Buyer search** also takes a full number like `063/193` (it tries the zero-padded form modern sets use, then the plain one older sets use), and a name plus number like `jangmo-o 073/103`.
 
@@ -118,7 +119,7 @@ Open `www.tcgplayer.com` on **any page** (the home page is fine), press **Alt+Q*
 | `Tab` | Qty ↔ price |
 | `Esc` | Back to search, then close |
 
-The gear icon sets your pricing rule (percent of market or lowest, minimum price, default condition), an optional **"If the % changes nothing, take 1¢ off"** (so on cheap cards 98% of $0.19, which is still $0.19, becomes $0.18; it never goes below $0.01 and only applies when the percent is under 100), when "tonight" starts, after how many days a price is outdated, and when your current prices were set.
+The gear icon sets your pricing rule (percent of market or lowest, minimum price), the **default finish and condition** a card opens on (say Reverse Holofoil and Near Mint; a card without that finish opens on its first one), an optional **"If the % changes nothing, take 1¢ off"** (so on cheap cards 98% of $0.19, which is still $0.19, becomes $0.18; it never goes below $0.01 and only applies when the percent is under 100), when "tonight" starts, after how many days a price is outdated, and when your current prices were set.
 If a price is more than 3x away from market you are asked to press Enter a second time.
 
 ## Dry run vs Live
