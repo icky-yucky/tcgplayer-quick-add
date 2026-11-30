@@ -24,9 +24,17 @@ After editing any file here, click the reload arrow on the extension card, then 
    Switch between **grid** (big card art) and **list** with the toggle next to the search box or **Alt+G**. Your choice is remembered.
    The little badges on each card show which printings exist: **N** normal, **H** holofoil, **R** reverse holofoil (**1** prefix = 1st Edition).
    Badges are looked up only for the cards on screen, a few at a time, then cached, so each card is only checked once.
-3. Qty is focused and the price is prefilled from market. Press **Enter** again to add. Two Enters is the fast path.
+3. Qty is focused and the price is prefilled from your pricing rule. **Qty shows what you list right now** (1 for a new card) and saving **sets it to exactly the number in the box**, so putting 1 leaves you with 1 no matter what was there. Type `+1` (or `-1`) to mean "one more (or fewer) than I have", or scroll the box. Press **Enter** to save. For a new card, Enter, Enter is still the fast path. If nothing would change (same quantity and price) it says so instead of saving.
    You don't have to wait for prices to load: qty is editable straight away, and an Enter pressed while it loads adds the card the moment prices arrive (single-finish cards only; if there's a finish to choose it waits for you).
 4. Cards save in the background (up to 3 at a time, never two for the same card). Each save is re-read from TCGplayer to confirm it landed.
+
+### Back to a card you just saved
+
+Click any item in the **This session** list (right side, in both the Add and Inventory tabs) to open that card again on the seller side, on the same condition and finish, showing what's listed now. Handy for fixing a quantity or price. (The Retry and Recheck buttons still do their own thing.)
+
+### Send a card to your buyer tab
+
+If you run the seller portal and tcgplayer.com side by side (a split window works well), the **Compare in Buyer ↗** button in the Add tab, the **Open in Buyer ↗** button that appears on a card's page in the seller portal, and the Buyer tab's finder all send the card to the tcgplayer.com tab you have open, and its overlay shows that card's listings. Your tabs talk through the extension's own storage; nothing goes over the network. The buyer tab that's on screen announces itself every few seconds, so if none is open (or it's in a background tab), a new tcgplayer.com tab opens instead.
 
 ### Finding a card by number
 
@@ -104,7 +112,7 @@ Click the pill twice to go **LIVE**. Do one test change first and check it in th
 ## Good to know
 
 - This is an **unofficial** tool and is not affiliated with or endorsed by TCGplayer. Use it with your own seller account, at your own risk, and check TCGplayer's terms of service for automation before relying on it.
-- Adding **adds** to what you already list for that exact condition and finish. Editing in the Inventory tab **sets** the exact quantity and price.
+- Saving from the Add tab and editing in the Inventory tab both **set** the exact quantity and price for that condition and finish (nothing stacks on top of what's already there). "Added tonight" counts how much the quantity went up.
 - This uses TCGplayer's internal endpoints (the same ones its own pages use). They are undocumented, so a TCGplayer update could break it. Buyer mode makes a handful of small requests when you open a card (one per type and condition, plus pages of listings).
 - The extension also runs on `www.tcgplayer.com` (except cart, checkout, account, login and orders pages), so your browser may ask you to approve that extra access when you reload it.
 - It does not touch your inventory visibility. If your inventory status is Hidden, new listings stay hidden until you turn it live in the portal.

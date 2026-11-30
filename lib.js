@@ -222,8 +222,11 @@
     const byProduct = new Map(), bySku = new Map();
     for (const x of queue) {
       if (x.status !== 'done' || x.kind === 'set' || !(x.t >= cutoff)) continue;
-      byProduct.set(x.productId, (byProduct.get(x.productId) || 0) + x.qty);
-      bySku.set(x.sku, (bySku.get(x.sku) || 0) + x.qty);
+      // an entry sets the quantity, so what it added is how much the count went up; older "add" items added exactly qty
+      const added = x.kind === 'entry' ? Math.max(0, x.delta || 0) : x.qty;
+      if (!added) continue;
+      byProduct.set(x.productId, (byProduct.get(x.productId) || 0) + added);
+      bySku.set(x.sku, (bySku.get(x.sku) || 0) + added);
     }
     return { byProduct, bySku };
   }

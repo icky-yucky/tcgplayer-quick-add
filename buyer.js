@@ -124,7 +124,7 @@
       ? `<div class="bv-left">
            <div class="bv-bar"><input class="txt bv-q" placeholder="Name or number (63, sv02 63)…" autocomplete="off" spellcheck="false"></div>
            <div class="bv-list"></div>
-           <div style="padding:10px 12px;border-top:1px solid var(--line)"><a class="bv-link go bv-openall" style="width:100%;justify-content:center" href="https://www.tcgplayer.com/?tqa=buy" target="_blank" rel="noopener">Open the Buyer view on TCGplayer ↗</a></div>
+           <div style="padding:10px 12px;border-top:1px solid var(--line)"><button type="button" class="bv-link go bv-openall" style="width:100%;justify-content:center">Send this search to my buyer tab ↗</button></div>
          </div>
          <div class="bv-right"></div>`
       : `<div class="bv-left">
@@ -371,8 +371,10 @@
       const head = `<div class="bv-head"><div class="art"><img src="${img(p.id, 400)}" alt=""></div>
         <div><h2>${esc(p.n)}</h2><p>${esc(p.s || '')}${p.num ? ' · #' + esc(p.num) : ''}${p.r ? ' · ' + esc(p.r) : ''}</p>
         ${p.market ? `<p>Market <b style="color:var(--text)">${money(p.market)}</b></p>` : ''}</div>
-        <div class="acts"><a class="bv-link ${isStore ? 'go' : ''}" href="${esc(pageUrl(p) + (isStore ? '&tqa=buy' : ''))}" target="_blank" rel="noopener">${isStore ? 'Compare listings on TCGplayer ↗' : 'Open on TCGplayer ↗'}</a></div></div>`;
-      if (isStore) { rightEl.innerHTML = head + `<div class="bv-store"><h3>Why it opens on TCGplayer</h3>TCGplayer only lets its own pages read marketplace listings, so the comparison runs there. The page opens with the Quick Add overlay ready on this card.</div>`; return; }
+        <div class="acts">${isStore
+          ? '<button type="button" class="bv-link go bv-send">Send to my buyer tab ↗</button>'
+          : `<a class="bv-link" href="${esc(pageUrl(p))}" target="_blank" rel="noopener">Open on TCGplayer ↗</a>`}</div></div>`;
+      if (isStore) { rightEl.innerHTML = head + `<div class="bv-store"><h3>Why it opens on TCGplayer</h3>TCGplayer only lets its own pages read marketplace listings, so the comparison runs on a tcgplayer.com tab. If you already have one open (a split window works well), the card is sent straight to it; otherwise a new tab opens.</div>`; return; }
       rightEl.innerHTML = head + `<div class="bv-sec bv-mx"></div><div class="bv-fil"></div><div class="bv-sum"></div><div class="bvt"></div>`;
       renderMatrix(); renderFilters(); renderTable();
     }
@@ -464,7 +466,8 @@
     /* ---------------------------------------------------------------- events */
     // From the seller portal, one click carries your search over to the buyer view.
     const openAll = q$('.bv-openall');
-    const syncOpenAll = () => { if (openAll) openAll.href = 'https://www.tcgplayer.com/?tqa=buy' + (B.q.trim() ? '&tqa_q=' + encodeURIComponent(B.q.trim()) : ''); };
+    const syncOpenAll = () => {};
+    if (openAll) openAll.addEventListener('click', () => ctx.sendToBuyer({ type: 'search', q: B.q.trim() }));
     qEl.addEventListener('input', (e) => { B.q = e.target.value; syncOpenAll(); runSearch(); });
     qEl.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { e.preventDefault(); setActive(B.active + 1); }
@@ -489,7 +492,8 @@
       if (fp) { const v = fp.dataset.fp; B.f.printings.has(v) ? B.f.printings.delete(v) : B.f.printings.add(v); refilter(); return; }
       const fc = e.target.closest('[data-fc]');
       if (fc) { const v = fc.dataset.fc; B.f.conds.has(v) ? B.f.conds.delete(v) : B.f.conds.add(v); refilter(); return; }
-      if (e.target.closest('.bv-more')) loadRows(false);
+      if (e.target.closest('.bv-more')) { loadRows(false); return; }
+      if (e.target.closest('.bv-send') && B.sel) ctx.sendToBuyer({ type: 'product', id: B.sel.id, n: B.sel.n, s: B.sel.s, r: B.sel.r, num: B.sel.num, line: B.sel.line });
     });
     rightEl.addEventListener('change', (e) => {
       const t = e.target;
@@ -529,7 +533,13 @@
     }
 
     renderList(); renderRight();
-    return { load, onShow, prefill, B, selectProduct, reloadAll, loadRows, render: () => { renderList(); renderRight(); } };
+    /** Open a specific card (sent from the seller tab). */
+    function openProduct(p) {
+      B.q = ''; qEl.value = '';
+      selectProduct(p);
+    }
+
+    return { load, onShow, prefill, openProduct, B, selectProduct, reloadAll, loadRows, render: () => { renderList(); renderRight(); } };
   }
 
   root.TQA_BUY = { create, CSS };

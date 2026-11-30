@@ -337,13 +337,16 @@
       if (!row) throw new Error('That condition is no longer offered for this card.');
       const existing = row.qty || 0;
       // An add puts more on top of what's listed; an edit (from the Inventory tab) sets the exact quantity.
-      const newQty = it.kind === 'set' ? it.qty : existing + it.qty;
+      // 'entry' (from the Add tab) and 'set' (Inventory edits) put the quantity at exactly what you asked for;
+      // only old 'add' items from earlier versions stacked on top.
+      const newQty = it.kind === 'add' ? existing + it.qty : it.qty;
+      it.delta = newQty - existing;
       it.expectQty = newQty;
       it.before = existing;
       if (state.s.dryRun) {
         console.log('[Quick Add] dry run — would POST', URLS.save, L.buildPayload(row, newQty, it.price));
         it.status = 'dry';
-        it.msg = it.kind === 'set'
+        it.msg = it.kind === 'set' || it.kind === 'entry'
           ? `Would set ×${newQty} at $${L.fmt(it.price)} (now ×${existing} at $${L.fmt(row.price)})`
           : existing ? `Would make it ×${newQty} (you have ×${existing})` : `Would list ×${newQty}`;
       } else {
@@ -374,7 +377,9 @@
     const okPrice = r && Math.abs((r.price || 0) - it.price) < 0.005;
     if (okQty && okPrice) {
       it.status = 'done';
-      it.msg = it.kind === 'set' ? `Updated · ×${it.expectQty} at $${L.fmt(it.price)}` : `Saved ×${it.expectQty}`;
+      it.msg = it.kind === 'set' ? `Updated · ×${it.expectQty} at $${L.fmt(it.price)}`
+        : it.kind === 'entry' && it.before > 0 ? `Set ×${it.expectQty} (was ×${it.before})`
+        : `Saved ×${it.expectQty}`;
       // Adding sets the price too, so that restarts the price's age. (A plain qty edit leaves the price as it was.)
       if (it.kind !== 'set' && invRef) invRef.touch(it.sku, it.price);
     } else {
@@ -581,6 +586,13 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .chip .q.old{background:#ff4d5e;color:#fff}
 .chip .q.tn{background:rgba(61,220,151,.25);color:#6ff0b6}
 .qi .ek{font-size:9.5px;letter-spacing:.6px;color:var(--acc);margin-right:2px}
+.qi{cursor:pointer}
+.qi:hover{border-color:rgba(139,124,255,.5);background:var(--panel2)}
+.qhint{margin-top:10px;font-size:12.5px;color:var(--acc2);min-height:0}
+.qhint:empty{display:none}
+.qhint b{color:var(--text)}
+.launcher[hidden]{display:none}
+.launcher.l2{right:208px}
 @media (max-width:1000px){.invview{grid-column:auto}}
 @media (max-width:1000px){main,.shell.v-grid main{grid-template-columns:1fr;overflow:auto}.col{border-right:0;border-bottom:1px solid var(--line);min-height:380px}}
 `;
@@ -596,6 +608,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 
   const wrap = document.createElement('div');
   wrap.innerHTML = `
+<button class="launcher l2" id="launcher2" type="button" hidden title="Show this card's listings in your buyer tab"><span class="bolt"></span>Open in Buyer ↗</button>
 <button class="launcher" id="launcher" type="button"><span class="bolt"></span>Quick Add <kbd>Alt+Q</kbd></button>
 <div class="app" id="app" data-open="false">
   <div class="scrim" id="scrim"></div>
@@ -667,6 +680,53 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     toastT = setTimeout(() => t.classList.remove('show'), 2200);
   }
   function saveSettings() { store.set('settings', state.s); }
+
+  /* ------------------------------------------------------------------ seller tab <-> your open buyer tab
+   * All your tabs share the extension's storage, so the seller side can drop a request there and the buyer tab
+   * (any www.tcgplayer.com tab with the overlay) picks it up. The buyer tab that's on screen announces itself every
+   * few seconds; if none has, we open one. */
+  const bus = {
+    on(key, fn) {
+      try {
+        if (globalThis.chrome?.storage?.onChanged) {
+          chrome.storage.onChanged.addListener((chg, area) => { if (area === 'local' && chg[key]) fn(chg[key].newValue); });
+          return;
+        }
+      } catch (e) { /* fall through */ }
+      window.addEventListener('storage', (e) => { if (e.key === 'tqa:' + key && e.newValue) { try { fn(JSON.parse(e.newValue)); } catch (_) { /* ignore */ } } });
+    },
+  };
+  const myTabId = uid();
+  /** msg: {type:'product', id, n, s, r, num, line} or {type:'search', q} */
+  async function sendToBuyer(msg) {
+    const alive = await store.get('buyerAlive', null);
+    if (alive && alive.id && Date.now() - alive.ts < 9000) {
+      await store.set('buyerReq', { ...msg, to: alive.id, t: Date.now(), nonce: uid() });
+      toast('Sent to your buyer tab');
+      return 'sent';
+    }
+    const url = msg.type === 'search'
+      ? `https://www.tcgplayer.com/?tqa=buy&tqa_q=${encodeURIComponent(msg.q || '')}`
+      : `https://www.tcgplayer.com/product/${msg.id}?Language=English&tqa=buy`;
+    window.open(url, '_blank', 'noopener');
+    toast('No buyer tab is open yet, so I opened one');
+    return 'opened';
+  }
+  let lastBuyerNonce = '';
+  function startBuyerListener() {
+    const beat = () => { if (document.visibilityState === 'visible') store.set('buyerAlive', { id: myTabId, ts: Date.now() }); };
+    beat(); setInterval(beat, 3000);
+    document.addEventListener('visibilitychange', beat);
+    window.addEventListener('focus', beat);
+    bus.on('buyerReq', (req) => {
+      if (!req || req.to !== myTabId || req.nonce === lastBuyerNonce || Date.now() - req.t > 20000) return;
+      lastBuyerNonce = req.nonce;
+      openApp();
+      if (req.type === 'search') buy.prefill(req.q || '');
+      else buy.openProduct({ id: req.id, n: req.n || 'Card ' + req.id, s: req.s || '', r: req.r || '', num: req.num || '', line: req.line || '' });
+      toast('Opened from your seller tab');
+    });
+  }
 
   /* ------------------------------------------------------------------ header: game, set, mode */
   function renderHeader() {
@@ -964,20 +1024,28 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   }
   const finishes = () => [...new Set(state.sel.rows.map((r) => r.finish))];
 
-  async function selectCard(p) {
-    const sel = { p, loading: true, qty: '1', price: '', priceSrc: 'rule', outlierOK: false, rows: null, finish: null, cond: null, error: '', autoAdd: false, wantCond: null };
+  /**
+   * opts.sku: open on that exact condition/finish (used when you click an item in the session list);
+   * opts.reopen: show the price that's listed now instead of recomputing one from your pricing rule.
+   */
+  async function selectCard(p, opts) {
+    const sel = { p, loading: true, qty: '1', qtyManual: false, price: '', priceSrc: 'rule', outlierOK: false, rows: null, finish: null, cond: null, error: '', autoAdd: false, wantCond: null };
     state.sel = sel;
     renderEntry('qty'); // qty is usable immediately, even while prices are still loading
     try {
       const { rows } = await loadManage(p.id);
       if (state.sel !== sel) return;
       sel.rows = rows;
-      sel.finish = rows[0].finish;
-      const wanted = sel.wantCond || state.s.defaultCond;
+      const start = opts && opts.sku ? rows.find((r) => r.sku === opts.sku) : null;
+      sel.finish = start ? start.finish : rows[0].finish;
+      const wanted = start ? start.cond : sel.wantCond || state.s.defaultCond;
       const conds = rows.filter((r) => r.finish === sel.finish).map((r) => r.cond);
       sel.cond = conds.includes(wanted) ? wanted : conds[0];
       sel.loading = false;
-      sel.price = L.defaultPrice(curRow(), state.s);
+      const r0 = curRow();
+      // the quantity box shows what you list right now; submitting sets it to exactly the number in the box
+      if (!sel.qtyManual) sel.qty = String(r0 && r0.qty > 0 ? r0.qty : 1);
+      sel.price = opts && opts.reopen && r0 && r0.price > 0 ? Number(r0.price).toFixed(2) : L.defaultPrice(r0, state.s);
     } catch (e) {
       if (state.sel !== sel) return;
       sel.loading = false; sel.error = e.message;
@@ -986,7 +1054,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     if (sel.autoAdd && !sel.error) {
       // You already pressed Enter while it loaded: add now, unless there's a finish to choose or no price to use.
       const oldN = sel.rows.filter((r) => skuOld(r)).length;
-      if (oldN > 0) toast('⏱ Outdated price on this card. Adding re-prices every copy. Check the banner, then Enter');
+      const have = curRow() ? curRow().qty || 0 : 0;
+      if (have > 0 && !sel.qtyManual) toast(`You already list ×${have}. Set the quantity you want, then Enter`);
+      else if (oldN > 0) toast('⏱ Outdated price on this card. Submitting re-prices every copy. Check the banner, then Enter');
       else if (finishes().length === 1 && parseFloat(sel.price) > 0) addToQueue();
       else toast(finishes().length > 1 ? 'Pick a finish, then Enter' : 'Enter a price, then Enter');
     }
@@ -1000,7 +1070,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
    */
   function repriceForRow(s) {
     const r = curRow();
-    if (!r || s.priceSrc === 'manual') return;
+    if (!r) return;
+    if (!s.qtyManual) s.qty = String(r.qty > 0 ? r.qty : 1); // quantity follows the listing you're on, too
+    if (s.priceSrc === 'manual') return;
     const v = { market: r.market, low: r.low, last: r.last }[s.priceSrc];
     s.price = s.priceSrc !== 'rule' && v > 0 ? Number(v).toFixed(2) : L.defaultPrice(r, state.s);
   }
@@ -1061,7 +1133,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       return;
     }
     const p = s.p;
-    const head = `<div class="head"><div class="art"><img src="${img(p.id, 400)}" alt=""></div><div class="meta"><h2>${esc(p.n)}</h2><p>${esc(p.s)}</p><p>${esc(p.num ? '#' + p.num : '')}${p.r ? ' · ' + esc(p.r) : ''}</p>%OWN%</div></div>`;
+    const head = `<div class="head"><div class="art"><img src="${img(p.id, 400)}" alt=""></div><div class="meta"><h2>${esc(p.n)}</h2><p>${esc(p.s)}</p><p>${esc(p.num ? '#' + p.num : '')}${p.r ? ' · ' + esc(p.r) : ''}</p>%OWN%<button type="button" class="mini" id="sendbuyer" style="margin-top:10px" title="Show this card's listings in your buyer tab">Compare in Buyer ↗</button></div></div>`;
     if (s.loading) {
       const o0 = ownInfo(p.id), d0 = oldOf(p.id); // known from the inventory cache, so the warning shows before the card's details arrive
       const early = (d0.n ? `<div class="banner old"><b>⏱ Outdated price · set ${d0.days} days ago</b><em>Loading details…</em></div>` : '') + (o0.tn ? `<div class="banner tn"><b>Added tonight · ×${o0.tn}</b></div>` : '');
@@ -1106,13 +1178,31 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
         <span class="pill${s.priceSrc === 'low' ? ' on' : ''}" data-src="low" data-set="${row.low ?? ''}">Lowest <b>$${L.fmt(row.low)}</b>${row.lowShip ? ' +' + L.fmt(row.lowShip) + ' ship' : ''}</span>
         <span class="pill${s.priceSrc === 'last' ? ' on' : ''}" data-src="last" data-set="${row.last ?? ''}">Last sold <b>$${L.fmt(row.last)}</b></span>
       </div>
+      <div class="qhint" id="qhint"></div>
       <div class="warnline" id="warn"></div>
-      <button class="add" id="addbtn" type="button">Add to queue<kbd>Enter</kbd></button>
+      <button class="add" id="addbtn" type="button">Save quantity &amp; price<kbd>Enter</kbd></button>
       <div class="keys"><span><kbd>Tab</kbd> qty ↔ price</span><span><kbd>Alt+M</kbd> market</span><span><kbd>Alt+L</kbd> lowest</span><span><kbd>Esc</kbd> back to search</span></div>`;
+    updateQtyHint();
     if (focusId) {
       const f = $(focusId);
       if (f) { f.focus(); f.select(); }
     }
+  }
+
+  /** "+1" / "-1" in the quantity box means one more / one fewer than you list now; otherwise it's the exact quantity. */
+  function wantedQty(raw, have) {
+    const t = String(raw).trim();
+    return /^[+-]\d+$/.test(t) ? have + parseInt(t, 10) : parseInt(t, 10);
+  }
+  function updateQtyHint() {
+    const h = $('qhint'), s = state.sel;
+    if (!h || !s || !s.rows) return;
+    const r = curRow(); if (!r) return;
+    const have = r.qty || 0;
+    const q = wantedQty(s.qty, have);
+    h.innerHTML = have > 0
+      ? `You list <b>×${have}</b> now${r.price ? ' at $' + L.fmt(r.price) : ''}. Saving makes it <b>×${q >= 1 ? q : '?'}</b>. <span style="opacity:.65">Type +1 to add one more.</span>`
+      : '';
   }
 
   function warn(msg) { const w = $('warn'); if (w) w.textContent = msg || ''; }
@@ -1127,10 +1217,12 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const s = state.sel;
     if (!s || s.loading || s.error) return;
     const row = curRow();
-    const qty = parseInt(s.qty, 10);
+    const have = row.qty || 0;
+    const qty = wantedQty(s.qty, have);
     const price = parseFloat(String(s.price).replace(/[$,]/g, ''));
-    if (!(qty > 0 && qty < 1000)) { warn('Quantity should be a whole number, 1 or more.'); return flash('qty'); }
+    if (!(qty >= 1 && qty < 1000)) { warn('Quantity should be a whole number, 1 or more. (To remove a listing, use the Inventory tab.)'); return flash('qty'); }
     if (!(price > 0)) { warn('Enter a price above $0.00.'); return flash('price'); }
+    if (qty === have && Math.abs(price - (row.price || 0)) < 0.005) { warn(`Nothing to change: you already list ×${have} at $${L.fmt(row.price)}.`); return flash('qty'); }
     const ref = row.market || row.low;
     if (ref && ref >= 1 && (price > ref * 3 || price < ref / 3) && !s.outlierOK) {
       s.outlierOK = true;
@@ -1138,10 +1230,12 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       return;
     }
     enqueue({
-      kind: 'add', productId: s.p.id, name: s.p.n, set: s.p.s, num: s.p.num, sku: row.sku,
+      kind: 'entry', productId: s.p.id, name: s.p.n, set: s.p.s, num: s.p.num, sku: row.sku,
       cond: row.cond, finish: row.finish, condName: row.name, qty, price: +price.toFixed(2),
     });
-    toast(`Added ${s.p.n} · ${row.cond || row.name} · ×${qty} · $${L.fmt(price)}`);
+    toast(have > 0
+      ? `${s.p.n} · ${row.cond || row.name} · now ×${qty} (was ×${have}) · $${L.fmt(price)}`
+      : `Added ${s.p.n} · ${row.cond || row.name} · ×${qty} · $${L.fmt(price)}`);
     state.sel = null;
     renderEntry();
     $('q').value = ''; state.q = '';
@@ -1163,8 +1257,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const q = state.queue;
     const cnt = (st) => q.filter((x) => x.status === st).length;
     const saved = q.filter((x) => (x.status === 'done' || x.status === 'dry') && x.kind !== 'set');
-    const cards = saved.reduce((n, x) => n + x.qty, 0);
-    const value = saved.reduce((n, x) => n + x.qty * x.price, 0);
+    const addOf = (x) => (x.kind === 'entry' ? Math.max(0, x.delta || 0) : x.qty); // cards actually added
+    const cards = saved.reduce((n, x) => n + addOf(x), 0);
+    const value = saved.reduce((n, x) => n + addOf(x) * x.price, 0);
     $('qtotal').textContent = q.length ? `${cards} cards · $${value.toFixed(2)}` : '';
     $('stats').innerHTML = q.length
       ? `<span class="stat"><b>${cnt('done') + cnt('dry')}</b> ${cnt('dry') && !cnt('done') ? 'dry-run' : 'saved'}</span><span class="stat"><b>${cnt('pending') + cnt('saving')}</b> in flight</span>${cnt('error') ? `<span class="stat" style="color:var(--err)"><b>${cnt('error')}</b> need attention</span>` : ''}`
@@ -1191,6 +1286,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
           return;
         }
         el.className = 'qi ' + x.status;
+        el.title = IS_STORE ? 'Click to open this card again' : '';
         el.innerHTML = qiHTML(x);
         el.dataset.sig = sig;
         if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
@@ -1224,6 +1320,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     state.open = true;
     $('app').dataset.open = 'true';
     $('launcher').style.display = 'none';
+    $('launcher2').style.display = 'none';
     host.style.pointerEvents = 'auto';
     document.documentElement.dataset.tqaPrev = document.documentElement.style.overflow || '';
     document.documentElement.style.overflow = 'hidden';
@@ -1240,6 +1337,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     state.open = false;
     $('app').dataset.open = 'false';
     $('launcher').style.display = '';
+    $('launcher2').style.display = '';
     host.style.pointerEvents = 'none';
     document.documentElement.style.overflow = document.documentElement.dataset.tqaPrev || '';
     if (document.body) document.body.style.visibility = document.body.dataset.tqaVis || '';
@@ -1336,8 +1434,13 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   const entry = $('entry');
   entry.addEventListener('input', (e) => {
     const s = state.sel; if (!s) return;
-    if (e.target.id === 'qty') s.qty = e.target.value.replace(/[^\d]/g, '');
-    if (e.target.id === 'qty') e.target.value = s.qty;
+    if (e.target.id === 'qty') {
+      const v = e.target.value;
+      s.qty = (/^[+-]/.test(v) ? v[0] : '') + v.replace(/[^\d]/g, ''); // digits, or +1 / -1 relative to what you list
+      s.qtyManual = true;
+      e.target.value = s.qty;
+      updateQtyHint();
+    }
     if (e.target.id === 'price') { s.price = e.target.value; s.priceSrc = 'manual'; s.outlierOK = false; warn(''); }
   });
   // Hover the qty or price box and use the mouse wheel: up = more, down = less. Qty steps 1; price steps 1¢ (Shift: 10¢).
@@ -1367,6 +1470,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const s = state.sel; if (!s) return;
     const fin = e.target.closest('[data-fin]'); if (fin) return setFinish(fin.dataset.fin);
     const cond = e.target.closest('[data-cond]'); if (cond) return setCond(cond.dataset.cond);
+    if (e.target.closest('#sendbuyer')) { sendToBuyer({ type: 'product', id: s.p.id, n: s.p.n, s: s.p.s, r: s.p.r, num: s.p.num, line: s.p.line }); return; }
     const pill = e.target.closest('[data-set]');
     if (pill && pill.dataset.set !== '') { s.price = Number(pill.dataset.set).toFixed(2); s.priceSrc = pill.dataset.src || 'manual'; s.outlierOK = false; renderEntry('price'); return; }
     if (e.target.closest('#addbtn')) return addToQueue();
@@ -1404,11 +1508,24 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   });
 
   $('qlist').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-act]'); if (!b) return;
-    const it = state.queue.find((x) => x.id === b.dataset.id); if (!it) return;
-    if (b.dataset.act === 'retry') { it.status = 'pending'; it.msg = ''; renderQueue(); pump(); }
-    else recheck(it);
+    const b = e.target.closest('[data-act]');
+    if (b) {
+      const it = state.queue.find((x) => x.id === b.dataset.id); if (!it) return;
+      if (b.dataset.act === 'retry') { it.status = 'pending'; it.msg = ''; renderQueue(); pump(); }
+      else recheck(it);
+      return;
+    }
+    // click anywhere else on an item: open that card again on the seller side, on that exact condition and finish
+    const row = e.target.closest('.qi'); if (!row || !IS_STORE) return;
+    const it = state.queue.find((x) => x.id === row.dataset.id); if (!it) return;
+    reopenItem(it);
   });
+  function reopenItem(it) {
+    if (state.s.tab !== 'add') setTab('add');
+    const meta = metaCache.get(it.productId) || {};
+    const p = { id: it.productId, n: it.name || meta.n, s: it.set || meta.s || '', r: meta.r || '', num: it.num || meta.num || '', line: meta.line || '' };
+    selectCard(p, { sku: it.sku, reopen: true });
+  }
 
   // Keys: stop them leaking to the portal, and handle global hotkeys.
   for (const type of ['keydown', 'keyup', 'keypress']) {
@@ -1457,6 +1574,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   const buy = globalThis.TQA_BUY.create({
     root, mount: $('buyview'), $, L, state, store, esc, img, toast, isStore: IS_STORE,
     catalogSearch: (q) => smartSearch(q), // seller portal: find the card in the portal's own catalog (names or numbers)
+    sendToBuyer,
     pathname: window.__TQA_PATH || location.pathname, title: window.__TQA_TITLE || document.title,
   });
   // On www.tcgplayer.com only the buyer view exists; on the seller portal you can be in either mode.
@@ -1515,8 +1633,20 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       const m = /[?&]tqa_q=([^&]*)/.exec(window.__TQA_SEARCH || location.search);
       if (m) buy.prefill(decodeURIComponent(m[1].replace(/\+/g, ' ')));
     }
+    if (!IS_STORE) startBuyerListener(); // lets your seller tab hand cards to this one
+    // On a card's own page in the seller portal, offer a button that sends it to your buyer tab
+    const mm = IS_STORE && /\/admin\/product\/manage\/(\d+)/.exec(window.__TQA_PATH || location.pathname);
+    if (mm) {
+      $('launcher2').hidden = false;
+      $('launcher2').addEventListener('click', () => {
+        const id = Number(mm[1]);
+        const t = /Pricing summary for ([^\n\r]+)/.exec(document.body.innerText || '');
+        const meta = metaCache.get(id) || {};
+        sendToBuyer({ type: 'product', id, n: meta.n || (t && t[1].trim()) || 'Card ' + id, s: meta.s || '', r: meta.r || '', num: meta.num || '', line: meta.line || '' });
+      });
+    }
   })();
 
   // handy for debugging from the console
-  window.__tqa = { state, openApp, closeApp, inv, buy, setTab, owned, manageCache };
+  window.__tqa = { state, openApp, closeApp, inv, buy, setTab, owned, manageCache, sendToBuyer, myTabId };
 })();
