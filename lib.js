@@ -517,26 +517,40 @@
 
   /** The instructions that go with the CSV when you give it to your assistant. */
   function repPrompt(o) {
-    const x = Object.assign({ goal: 'balanced', floor: 0.25, maxMove: 25, noise: 3, outdated: 30 }, o || {});
+    const x = Object.assign({ goal: 'balanced', floor: 0.05, maxMove: 25, noise: 3, outdated: 30, discount: 5, premium: 0.25 }, o || {});
+    const prem = Number(x.premium).toFixed(2);
     const goals = {
       balanced: 'Keep my cards selling at a steady pace without leaving money on the table. Aim for about Market. Go a cent or two under the Lowest listing only when that still lands at or above 95% of Market.',
       faster: 'Sell faster. Price at or just under the Lowest listing, but not below 90% of Market and never below the floor. Cards that already sit at or under the Lowest listing can stay.',
       margin: 'Protect margin. Hold prices at or slightly above Market (up to about 105%) for cards whose Last sold is at or above Market, and do not undercut. Lower a price only when it sits well above Market and the card is not moving.',
-      tiers: `Price to win whole carts, not just the top of the list. Many buyers use TCGplayer's cart optimizer, which rebuilds a cart from as few sellers as it can, because shipping is charged per seller ($1.49 on anything under $5 from one seller, my own lower rate from $5 up). On cheap cards shipping dwarfs a few cents of price, so a seller who can fill much of a cart wins even when not the lowest. On pricier cards the list order (price plus shipping) still matters. Pick the tier from the row's own Market price:
-- Under about $0.30 (bulk): one flat price, equal to the floor below. Do not chase the Lowest listing here; it is usually a cent or two.
-- $0.30 to $1: at the Lowest listing, or up to 10% above it. If Lowest is blank or under 50% of Market, use 55% of Market. Never under the floor and never above 75% of Market.
-- $1 and up: at the Lowest listing, or up to 5% above it. If Lowest is blank, use 72% of Market under $4 and 88% of Market from $4. Never under 60% of Market and never above 95% of Market.
-Ignore a Lowest that is an obvious outlier (far under that row's Market). If a price is already inside its band, leave it: do not re-undercut by pennies.`,
+      tiers: `Price to win whole carts, not just the top of the list. Many buyers use TCGplayer's cart optimizer, which rebuilds a cart from as few sellers as it can, because shipping is charged per seller ($1.49 on anything under $5 from one seller, my own lower rate from $5 up). On cheap cards shipping dwarfs a few cents of price, so a seller who can fill much of a cart can win without being the lowest. Base every price on where sales actually happen, never on what a card cost me:
+1. Anchor: Market (the average of recent sales). If Last sold is more than 15% under Market, the card is cooling off, so use the average of Market and Last sold instead. Never raise the anchor because of Last sold: it can include shipping, so it reads high on cheap cards.
+2. Target: the anchor minus ${x.discount}%, rounded to the cent.
+3. Visibility guard: do not sit more than max($${prem}, 10% of the Lowest) above the Lowest listing. A small premium costs the optimizer little, a large one loses the cart. On cards of $1 or more, ignore a Lowest that is under 60% of the anchor: that is an outlier or a stale market, not a price to chase.
+4. Use the lower of the target and the guard, but never below the floor below.`,
     };
+    const generic = [
+      'Price each row from its own Market price. If Market is blank or looks stale, use Lowest and Last sold. If nothing is reliable, leave the price alone.',
+      'Lowest can be an outlier (a mispriced listing). Do not chase a Lowest more than 25% below Market; price from Market instead.',
+    ];
+    const common = [
+      'Keep the condition ladder sensible for each card and finish: NM at or above LP, LP at or above MP, MP at or above HP, HP at or above DMG. When a condition has its own Market price, use that first.',
+      `Never go below $${Number(x.floor).toFixed(2)}.`,
+      `Do not move any price more than ${x.maxMove}% in one pass. If a bigger move looks right, move the maximum and say so in Reason.`,
+      `If a price is already within ${x.noise}% of where you would put it, leave it alone (keep New price equal to Your price). A few meaningful changes beat lots of pennies.`,
+      'Round to whole cents.',
+      'Use only the data in the CSV. Do not guess at prices you cannot see.',
+    ];
+    const rules = (x.goal === 'tiers' ? common : generic.concat(common)).map((r, i) => `${i + 1}. ${r}`).join('\n');
     return `I sell trading card singles on TCGplayer and want to reprice my own listings. The attached CSV is my current in-stock inventory, exported from my seller portal. Please set a new price for each row that needs one.
 
 COLUMNS
 - SKU: the listing id. Never change it.
 - Qty: how many I list. Do not change it.
 - Your price: what I charge now.
-- Market: TCGplayer's market price for that exact card, finish and condition.
+- Market: TCGplayer's market price for that exact card, finish and condition (the average of recent sales).
 - Lowest: the lowest listing price right now for that card, finish and condition (shipping not included).
-- Last sold: the last sale price.
+- Last sold: the last completed sale. TCGplayer counts it as price plus shipping, so on cheap cards it can read high.
 - Price age (days): about how long since I last changed the price. Blank means unknown. Anything over ${x.outdated} days deserves a closer look first.
 - New price: starts out equal to Your price. This is the column you edit.
 - Reason: a few words on why you changed it. Leave it blank when you leave the price alone.
@@ -545,14 +559,7 @@ GOAL
 ${goals[x.goal] || goals.balanced}
 
 RULES
-1. Price each row from its own Market price. If Market is blank or looks stale, use Lowest and Last sold. If nothing is reliable, leave the price alone.
-2. Lowest can be an outlier (a mispriced listing). Do not chase a Lowest more than 25% below Market; price from Market instead.
-3. Keep the condition ladder sensible for each card and finish: NM at or above LP, LP at or above MP, MP at or above HP, HP at or above DMG. Rough gaps are LP about 85-90% of NM, MP about 70-75%, HP about 50-60%, DMG about 35-45%. When a condition has its own Market price, use that first.
-4. Never go below $${Number(x.floor).toFixed(2)}.
-5. Do not move any price more than ${x.maxMove}% in one pass. If a bigger move looks right, move the maximum and say so in Reason.
-6. If a price is already within ${x.noise}% of where you would put it, leave it alone (keep New price equal to Your price). A few meaningful changes beat lots of pennies.
-7. Round to whole cents. Under $1, do not chase single cents.
-8. Use only the data in the CSV. Do not guess at prices you cannot see.
+${rules}
 
 OUTPUT
 Return the CSV in a single code block, with the same header row and the same SKUs, changing only the New price and Reason columns. If the file is long, you may return only the rows whose price should change (with the header). Rows you leave out stay as they are. After the code block, give me two or three lines on what you changed overall.`;

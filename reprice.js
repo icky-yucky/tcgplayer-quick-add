@@ -89,7 +89,7 @@
     const { L, state, store, esc, img, toast, mount, inv } = ctx;
     const PER_FILE = 700; // rows per exported file, so each one fits comfortably in one chat message
     const S = {
-      opts: { goal: 'balanced', scope: 'all', floor: 0.1, maxMove: 25, noise: 3, part: 1, level: 0, shipRate: 0.99, postage: 0.84, postageTracked: 4.29 },
+      opts: { goal: 'balanced', scope: 'all', floor: 0.05, maxMove: 25, noise: 3, part: 1, level: 3, discount: 5, premium: 0.25, shipRate: 0.99, postage: 0.84, postageTracked: 4.29 },
       prompt: '', promptEdited: false,
       text: '', name: '', parsed: null, diff: null, ov: new Map(), // ov: sku -> true/false (rows you switched on or off)
       filter: 'all', sort: 'impact', shown: 100, armed: null,
@@ -104,8 +104,10 @@
           <div class="rp-h"><span class="rp-n">1</span><b>Export for your AI assistant</b><small>your in-stock listings with market, lowest and last-sold prices</small></div>
           <div class="rp-grid">
             <label>Listings<select id="rp-scope"><option value="all">All in stock</option><option value="old">Outdated prices only</option></select></label>
-            <label>Goal<select id="rp-goal"><option value="balanced">Balanced</option><option value="faster">Sell faster</option><option value="margin">Protect margin</option><option value="tiers">Wide net (cart optimizer)</option></select></label>
+            <label>Goal<select id="rp-goal"><option value="balanced">Balanced</option><option value="faster">Sell faster</option><option value="margin">Protect margin</option><option value="tiers">Wide net: market-based (cart optimizer)</option></select></label>
             <label>Never below $<input id="rp-floor" inputmode="decimal"></label>
+            <label id="rp-lb-disc" hidden>Under market by %<input id="rp-disc" inputmode="decimal"></label>
+            <label id="rp-lb-prem" hidden>At most above lowest $<input id="rp-prem" inputmode="decimal"></label>
             <label>Biggest single move %<input id="rp-max" inputmode="numeric"></label>
             <label>Leave alone within %<input id="rp-noise" inputmode="numeric"></label>
             <label>Seller level<select id="rp-level"><option value="0">Not set</option><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="4">Level 4</option></select></label>
@@ -196,12 +198,13 @@
       return n > 1 ? all.slice((S.opts.part - 1) * PER_FILE, S.opts.part * PER_FILE) : all;
     }
     function buildPrompt() {
-      return L.repPrompt({ goal: S.opts.goal, floor: S.opts.floor, maxMove: S.opts.maxMove, noise: S.opts.noise, outdated: Number(state.s.outdatedDays) || 30 });
+      return L.repPrompt({ goal: S.opts.goal, floor: S.opts.floor, maxMove: S.opts.maxMove, noise: S.opts.noise, outdated: Number(state.s.outdatedDays) || 30, discount: S.opts.discount, premium: S.opts.premium });
     }
     function syncControls() {
       $q('#rp-scope').value = S.opts.scope; $q('#rp-goal').value = S.opts.goal;
       $q('#rp-floor').value = Number(S.opts.floor).toFixed(2); $q('#rp-max').value = S.opts.maxMove; $q('#rp-noise').value = S.opts.noise;
       $q('#rp-level').value = String(S.opts.level || 0);
+      $q('#rp-disc').value = S.opts.discount; $q('#rp-prem').value = Number(S.opts.premium).toFixed(2);
       $q('#rp-m-ship').value = Number(S.opts.shipRate).toFixed(2); $q('#rp-m-post').value = Number(S.opts.postage).toFixed(2); $q('#rp-m-track').value = Number(S.opts.postageTracked).toFixed(2);
       if (!S.promptEdited) S.prompt = buildPrompt();
       $q('#rp-prompt').value = S.prompt;
@@ -234,10 +237,11 @@
       balanced: '',
       faster: '',
       margin: '',
-      tiers: 'Built for the cart optimizer: bulk cards (market under about $0.30) get one flat price, your “Never below” amount; cards worth more sit at the lowest listing or a few percent above it, within limits set from market. The first pass can move prices a lot, so raise “Biggest single move” or apply in stages.',
+      tiers: 'Built for the cart optimizer and based on where sales happen: the market price (or the average of market and last sold when a card is cooling off), a little under it, but never far above the lowest listing. The first pass can move prices a lot, so raise “Biggest single move” or apply in stages.',
     };
     function render1() {
       $q('#rp-goalnote').textContent = GOAL_NOTES[S.opts.goal] || '';
+      $q('#rp-lb-disc').hidden = $q('#rp-lb-prem').hidden = S.opts.goal !== 'tiers';
       renderCap(); renderMath();
       const rows = rowsAll(), sc = scoped(), n = parts();
       const oldN = rows.filter((r) => inv.isOld(r.sku)).length;
@@ -537,8 +541,10 @@
     const optChanged = () => { if (!S.promptEdited) { S.prompt = buildPrompt(); $q('#rp-prompt').value = S.prompt; } save(); render1(); };
     $q('#rp-scope').addEventListener('change', (e) => { S.opts.scope = e.target.value; S.opts.part = 1; optChanged(); });
     $q('#rp-goal').addEventListener('change', (e) => { S.opts.goal = e.target.value; optChanged(); });
-    $q('#rp-floor').addEventListener('change', (e) => { S.opts.floor = num(e.target.value, 0.01, 10000, 0.1); e.target.value = S.opts.floor.toFixed(2); optChanged(); });
+    $q('#rp-floor').addEventListener('change', (e) => { S.opts.floor = num(e.target.value, 0.01, 10000, 0.05); e.target.value = S.opts.floor.toFixed(2); optChanged(); });
     $q('#rp-max').addEventListener('change', (e) => { S.opts.maxMove = Math.round(num(e.target.value, 1, 300, 25)); e.target.value = S.opts.maxMove; optChanged(); });
+    $q('#rp-disc').addEventListener('change', (e) => { S.opts.discount = Math.round(num(e.target.value, 0, 50, 5) * 10) / 10; e.target.value = S.opts.discount; optChanged(); });
+    $q('#rp-prem').addEventListener('change', (e) => { S.opts.premium = num(e.target.value, 0, 50, 0.25); e.target.value = S.opts.premium.toFixed(2); optChanged(); });
     $q('#rp-noise').addEventListener('change', (e) => { S.opts.noise = Math.round(num(e.target.value, 0, 50, 3)); e.target.value = S.opts.noise; optChanged(); });
     $q('#rp-level').addEventListener('change', (e) => { S.opts.level = Number(e.target.value) || 0; save(); renderCap(); });
     const moneyOpt = (id, key, dflt) => $q(id).addEventListener('change', (e) => { S.opts[key] = num(e.target.value, 0, 100, dflt); e.target.value = S.opts[key].toFixed(2); save(); renderMath(); });
