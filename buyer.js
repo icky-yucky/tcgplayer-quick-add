@@ -71,10 +71,10 @@
 .bvr{height:46px;border-bottom:1px solid rgba(255,255,255,.04);content-visibility:auto;contain-intrinsic-size:auto 46px}
 .bvr:hover{background:rgba(255,255,255,.03)}
 .bvr.best{background:linear-gradient(90deg,rgba(61,220,151,.14),transparent 60%);box-shadow:inset 3px 0 0 #3ddc97}
-.bvr.under{background:linear-gradient(270deg,rgba(255,180,84,.17),transparent 60%);box-shadow:inset -3px 0 0 #ffb454}
-.bvr.best.under{background:linear-gradient(90deg,rgba(61,220,151,.14),transparent 45%),linear-gradient(270deg,rgba(255,180,84,.17),transparent 45%);box-shadow:inset 3px 0 0 #3ddc97,inset -3px 0 0 #ffb454}
-.bvm .c.under{box-shadow:0 0 0 1px rgba(255,180,84,.55),0 0 14px rgba(255,180,84,.35)}
-.bv-sum .ul{color:var(--warn);font-weight:700}
+.bvr.under{background:linear-gradient(270deg,rgba(255,180,84,.07),transparent 22%);box-shadow:inset -2px 0 0 rgba(255,180,84,.45)}
+.bvr.best.under{background:linear-gradient(90deg,rgba(61,220,151,.14),transparent 45%),linear-gradient(270deg,rgba(255,180,84,.07),transparent 22%);box-shadow:inset 3px 0 0 #3ddc97,inset -2px 0 0 rgba(255,180,84,.45)}
+.bvm .c.under{box-shadow:0 0 0 1px rgba(255,180,84,.25),0 0 8px rgba(255,180,84,.12)}
+.bv-sum .ul{color:var(--warn);opacity:.65;font-weight:600}
 .bvr .num{text-align:right;font-variant-numeric:tabular-nums}
 .bvr .tot{font-weight:800;font-variant-numeric:tabular-nums;text-align:right}
 .bvr .sl{min-width:0}

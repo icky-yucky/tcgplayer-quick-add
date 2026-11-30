@@ -36,6 +36,7 @@
     minPrice: 0.01,
     shaveCent: false, // if the % leaves the price unchanged, take 1 cent off (never below 1 cent)
     ownedFirst: true, // cards you already list come first in search results
+    autoBuyer: false, // show the picked card in your open buyer tab
     defaultCond: 'NM',
     defaultFinish: '', // '' = whatever the card lists first
     view: 'grid', // grid | list
@@ -834,6 +835,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <div class="row">Start price from<select id="ps"><option value="market">Market price</option><option value="lowest">Lowest listing</option><option value="none">Blank</option></select></div>
       <div class="row">Percent of that<input id="pm" inputmode="numeric"></div>
       <div class="row"><label for="of" style="cursor:pointer;flex:1">Cards I list come first in search</label><input id="of" type="checkbox" style="width:auto;accent-color:#8b7cff"></div>
+      <div class="row" title="Needs a tcgplayer.com tab open with the extension on it (a split window works well). It never opens new tabs by itself."><label for="ab" style="cursor:pointer;flex:1">Show the card in my buyer tab when I pick it</label><input id="ab" type="checkbox" style="width:auto;accent-color:#8b7cff"></div>
       <div class="row">Never below $<input id="pmin" inputmode="decimal"></div>
       <div class="row" style="cursor:pointer" title="e.g. 98% of $0.19 is still $0.19, so this makes it $0.18. Never goes below $0.01. Only applies when the percent is under 100."><label for="sc" style="cursor:pointer;flex:1">If the % changes nothing, take 1¢ off</label><input id="sc" type="checkbox" style="width:auto;accent-color:#8b7cff"></div>
       <div class="row">"Tonight" starts at (hour)<input id="nh" inputmode="numeric"></div>
@@ -876,13 +878,14 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   };
   const myTabId = uid();
   /** msg: {type:'product', id, n, s, r, num, line} or {type:'search', q} */
-  async function sendToBuyer(msg) {
+  async function sendToBuyer(msg, { quiet = false } = {}) {
     const alive = await store.get('buyerAlive', null);
     if (alive && alive.id && Date.now() - alive.ts < 9000) {
       await store.set('buyerReq', { ...msg, to: alive.id, t: Date.now(), nonce: uid() });
-      toast('Sent to your buyer tab');
+      if (!quiet) toast('Sent to your buyer tab');
       return 'sent';
     }
+    if (quiet) return 'none'; // automatic sends never open tabs
     const url = msg.type === 'search'
       ? `https://www.tcgplayer.com/?tqa=buy&tqa_q=${encodeURIComponent(msg.q || '')}`
       : `https://www.tcgplayer.com/product/${msg.id}?Language=English&tqa=buy${msg.printing ? '&tqa_print=' + encodeURIComponent(msg.printing) : ''}${msg.cond ? '&tqa_cond=' + encodeURIComponent(msg.cond) : ''}`;
@@ -1243,6 +1246,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       sel.loading = false; sel.error = e.message;
     }
     renderEntry(sel.cancelled ? undefined : 'qty');
+    if (!(opts && opts.reopen) && !sel.error) autoSendBuyer(); // not when reopening something from the session list
     if (sel.autoAdd && !sel.error) {
       // You already pressed Enter while it loaded: add now, unless there's a finish to choose or no price to use.
       const oldN = sel.rows.filter((r) => skuOld(r)).length;
@@ -1276,6 +1280,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     repriceForRow(s);
     s.outlierOK = false;
     renderEntry(focusedId());
+    autoSendBuyer();
   }
   function setCond(c) {
     const s = state.sel; if (!s || s.loading || s.error) return;
@@ -1284,6 +1289,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     repriceForRow(s);
     s.outlierOK = false;
     renderEntry(focusedId());
+    autoSendBuyer();
   }
   // A listing with stock whose price is outdated -> {days}, else null.
   const skuOld = (r) => (invRef && r.qty > 0 && invRef.isOld(r.sku) ? { days: invRef.ageDays(r.sku) } : null);
@@ -1408,6 +1414,23 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       const f = $(focusId);
       if (f) { f.focus(); f.select(); }
     }
+  }
+
+  /** What the buyer tab is told: this card, on the condition and type selected, sorted by price alone (no shipping). */
+  function buyerMsg(s) {
+    const full = (L.CONDS.find((c) => c[0] === s.cond) || [])[1] || '';
+    return { type: 'product', id: s.p.id, n: s.p.n, s: s.p.s, r: s.p.r, num: s.p.num, line: s.p.line, printing: s.finish || '', cond: full, sort: 'priceAsc' };
+  }
+  /** With the setting on, picking a card (and switching its finish or condition) shows it in your open buyer tab. Never opens tabs. */
+  let autoBuyT = 0;
+  function autoSendBuyer() {
+    if (!IS_STORE || !state.s.autoBuyer) return;
+    clearTimeout(autoBuyT);
+    autoBuyT = setTimeout(() => {
+      const s = state.sel;
+      if (!s || s.loading || s.error || !s.rows) return;
+      sendToBuyer(buyerMsg(s), { quiet: true });
+    }, 300);
   }
 
   /** Scale the card panel down just enough that the card, its conditions and the save button all fit without scrolling. */
@@ -1599,7 +1622,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   $('gear').addEventListener('click', () => {
     const el = $('settings');
     el.hidden = !el.hidden;
-    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('df').value = state.s.defaultFinish || ''; $('nh').value = state.s.nightHour; $('sc').checked = !!state.s.shaveCent; $('of').checked = !!state.s.ownedFirst;
+    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('df').value = state.s.defaultFinish || ''; $('ab').checked = !!state.s.autoBuyer; $('nh').value = state.s.nightHour; $('sc').checked = !!state.s.shaveCent; $('of').checked = !!state.s.ownedFirst;
     $('od').value = state.s.outdatedDays;
     const pad = (n) => String(n).padStart(2, '0');
     const bd = state.s.priceBaseline ? new Date(state.s.priceBaseline) : null;
@@ -1607,6 +1630,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   });
   $('sc').addEventListener('change', (e) => { state.s.shaveCent = e.target.checked; saveSettings(); });
   $('of').addEventListener('change', (e) => { state.s.ownedFirst = e.target.checked; saveSettings(); runSearch(); });
+  $('ab').addEventListener('change', (e) => { state.s.autoBuyer = e.target.checked; saveSettings(); if (e.target.checked) autoSendBuyer(); });
   $('od').addEventListener('change', (e) => {
     const d = parseInt(e.target.value, 10);
     state.s.outdatedDays = d > 0 && d <= 3650 ? d : 30;
@@ -1719,12 +1743,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const cond = e.target.closest('[data-cond]'); if (cond) return setCond(cond.dataset.cond);
     const hp = e.target.closest('[data-hfin]');
     if (hp) { jumpTo(hp.dataset.hfin, hp.dataset.hcond); return; }
-    if (e.target.closest('#sendbuyer')) {
-      // open it on the condition and type you have selected, sorted by price alone (no shipping)
-      const full = (L.CONDS.find((c) => c[0] === s.cond) || [])[1] || '';
-      sendToBuyer({ type: 'product', id: s.p.id, n: s.p.n, s: s.p.s, r: s.p.r, num: s.p.num, line: s.p.line, printing: s.finish || '', cond: full, sort: 'priceAsc' });
-      return;
-    }
+    if (e.target.closest('#sendbuyer')) { sendToBuyer(buyerMsg(s)); return; }
     const pill = e.target.closest('[data-set]');
     if (pill && pill.dataset.set !== '') { s.price = Number(pill.dataset.set).toFixed(2); s.priceSrc = pill.dataset.src || 'manual'; s.outlierOK = false; renderEntry('price'); return; }
     if (e.target.closest('#addbtn')) return addToQueue();

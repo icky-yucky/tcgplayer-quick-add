@@ -54,6 +54,8 @@ Click any item in the **This session** list (right side, in both the Add and Inv
 
 If you run the seller portal and tcgplayer.com side by side (a split window works well), the **Compare in Buyer ↗** button in the Add tab, the **Open in Buyer ↗** button that appears on a card's page in the seller portal, and the Buyer tab's finder all send the card to the tcgplayer.com tab you have open, and its overlay shows that card's listings. From the Add tab the buyer view opens on the **condition and printing you have selected**, sorted by **price alone** (no shipping), so you see who undercuts you at that exact condition; a type or condition the card doesn't have is ignored. Your tabs talk through the extension's own storage; nothing goes over the network. The buyer tab that's on screen announces itself every few seconds, so if none is open (or it's in a background tab), a new tcgplayer.com tab opens instead.
 
+**Automatic:** tick **Show the card in my buyer tab when I pick it** in the gear menu and every card you pick (and each finish or condition you switch to) is shown in your open tcgplayer.com tab, on that condition and type, sorted by price alone. It only uses a buyer tab that's already open and never opens tabs by itself; with none open it does nothing.
+
 ### Finding a card by number
 
 - **In a set** (pick the set first): just type the number, `63`, `#63` or `063/193`. Matching numbers come first.
