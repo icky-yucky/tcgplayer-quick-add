@@ -26,7 +26,21 @@ After editing any file here, click the reload arrow on the extension card, then 
    Badges are looked up only for the cards on screen, a few at a time, then cached, so each card is only checked once.
 3. Qty is focused and the price is prefilled from your pricing rule. **Qty shows what you list right now** (1 for a new card) and saving **sets it to exactly the number in the box**, so putting 1 leaves you with 1 no matter what was there. Type `+1` (or `-1`) to mean "one more (or fewer) than I have", or scroll the box. Press **Enter** to save. For a new card, Enter, Enter is still the fast path. If nothing would change (same quantity and price) it says so instead of saving.
    You don't have to wait for prices to load: qty is editable straight away, and an Enter pressed while it loads adds the card the moment prices arrive (single-finish cards only; if there's a finish to choose it waits for you).
-4. Cards save in the background (up to 3 at a time, never two for the same card). Each save is re-read from TCGplayer to confirm it landed.
+4. Cards save in the background (up to 3 at a time, never two for the same card).
+
+### Saves wait a minute before they're checked
+
+TCGplayer's database is slow to show a change, so a save isn't re-read right away. After the send, the item in **This session** shows **Sent. Checking TCGplayer in 0:59** and the app already shows the new quantity and price (search highlights, the quantity box, the Inventory tab), so nothing looks stale and a second change to the same listing starts from the right number. After a minute (**Check now** skips the wait) TCGplayer is asked what it holds:
+
+- It matches: the item turns green, **Saved**.
+- It doesn't yet: the item turns amber, **unconfirmed**, with "Its database can lag a few minutes, so press Recheck shortly." Nothing is wrong; press **Recheck** a bit later. The app goes back to showing what TCGplayer reports.
+- If you change the same listing again meanwhile, the earlier save is marked replaced and the later one is the one that's confirmed.
+
+Items still being confirmed count toward "Tonight", so a card isn't entered twice while it waits. They survive closing the page, and checking resumes when you reopen it.
+
+### What you list now
+
+Every card in the search results carries a line like **you list H NM ×2 · LP ×1** (a letter for the printing when a card has more than one). Opening a card shows a **You list now** box with a pill for each condition and printing you have (**NM ×2 $3.00**); click one to jump to it. The printing chips show **×3 listed** and the condition chips show **· ×2**, and a card you don't list says so.
 
 ### Back to a card you just saved
 
@@ -34,13 +48,14 @@ Click any item in the **This session** list (right side, in both the Add and Inv
 
 ### Send a card to your buyer tab
 
-If you run the seller portal and tcgplayer.com side by side (a split window works well), the **Compare in Buyer ↗** button in the Add tab, the **Open in Buyer ↗** button that appears on a card's page in the seller portal, and the Buyer tab's finder all send the card to the tcgplayer.com tab you have open, and its overlay shows that card's listings. Your tabs talk through the extension's own storage; nothing goes over the network. The buyer tab that's on screen announces itself every few seconds, so if none is open (or it's in a background tab), a new tcgplayer.com tab opens instead.
+If you run the seller portal and tcgplayer.com side by side (a split window works well), the **Compare in Buyer ↗** button in the Add tab, the **Open in Buyer ↗** button that appears on a card's page in the seller portal, and the Buyer tab's finder all send the card to the tcgplayer.com tab you have open, and its overlay shows that card's listings. From the Add tab the buyer view opens on the **condition and printing you have selected**, sorted by **price alone** (no shipping), so you see who undercuts you at that exact condition; a type or condition the card doesn't have is ignored. Your tabs talk through the extension's own storage; nothing goes over the network. The buyer tab that's on screen announces itself every few seconds, so if none is open (or it's in a background tab), a new tcgplayer.com tab opens instead.
 
 ### Finding a card by number
 
 - **In a set** (pick the set first): just type the number, `63`, `#63` or `063/193`. Matching numbers come first.
 - **Across all sets**: type a set and a number, like `sv02 63`, `paldea 63/193` or `base 4`. The set is found from its name or code. A bare number (`63`, `063/193`) looks in the sets you've been using lately, and a full `63/193` only keeps cards whose printed total matches.
-- **Buyer search** also takes a full number like `063/193` (it tries the zero-padded form modern sets use, then the plain one older sets use).
+- **A card name and its number**, either order: `jangmo-o 073/103` or `073/103 jangmo-o`. When the words aren't a set, the name is searched and only the cards with that number are kept. (A bare `073/103` can only look in the sets you've used lately; add the name and it finds the card in any set.)
+- **Buyer search** also takes a full number like `063/193` (it tries the zero-padded form modern sets use, then the plain one older sets use), and a name plus number like `jangmo-o 073/103`.
 
 ### Cards you already list come first
 
@@ -81,6 +96,8 @@ Press **Alt+I** (or click Inventory). The first time it reads everything you lis
 Open `www.tcgplayer.com` on **any page** (the home page is fine), press **Alt+Q**, and search for any card right in the overlay. You never need to browse TCGplayer's product pages one by one: pick a card, compare, pick the next. If you happen to be on a card's page, it opens straight to that card. (The extension stays off cart, checkout, account and login pages.)
 
 - **Cheapest by type and condition**: a grid with a row per printing (Normal, Holofoil, Reverse Holofoil…) and a column per condition, each cell showing the cheapest price + shipping and how many listings exist. The overall cheapest is starred, the cheapest in each condition is green. **Click a cell** to see just those listings (click again to clear). That is the "cheapest Near Mint Reverse Holo" answer in one click.
+- **Back and forward**: the **‹ ›** buttons next to the search box (or your mouse's back and forward buttons) step through the cards you've opened, restoring the filters and sort you had on each.
+- **Price only**: when the sort is **Price only** (low to high or high to low), the grid above shows each cell's cheapest price **without shipping**, and the highlighted cheapest follows it. On any other sort it's price + shipping, as before.
 - **Filters**: type and condition chips (with counts, pick several), language, Direct only, Gold Star only, minimum quantity.
 - **Sorting**: price + shipping, **type then condition then price**, condition then type, price only (either way), most copies, best seller rating. Price and quantity sorts are done by TCGplayer, so you get the true top of the list. **Group by type** splits the list under a header per printing; when you sort or group by type, each type is loaded on its own so cheap Normals never push the Reverse Holos off the list.
 - Up to 300 listings load at first (more with **Load more**). Each row has an **Open ↗** link that takes you to that card on TCGplayer with the same type, condition and language already selected. Nothing is ever bought for you.

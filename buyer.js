@@ -15,6 +15,9 @@
 .bv-left{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
 .bv-bar{padding:16px 16px 10px;display:flex;gap:8px}
 .bv-bar .txt{flex:1;min-width:0}
+.bv-nav{width:34px;flex:none;border:1px solid var(--line);background:var(--panel2);color:var(--text);border-radius:10px;font-size:20px;line-height:1;cursor:pointer;padding:0 0 3px}
+.bv-nav:hover:not(:disabled){border-color:rgba(255,255,255,.28)}
+.bv-nav:disabled{opacity:.3;cursor:default}
 .bv-bar select{padding:8px 9px;font-size:13px}
 .bv-list{flex:1;overflow:auto;padding:4px 10px 10px;position:relative}
 .bv-p{display:flex;gap:12px;align-items:center;padding:8px 10px;height:76px;border-radius:12px;cursor:pointer;border:1px solid transparent;contain:layout paint style}
@@ -117,18 +120,18 @@
       sel: null, facets: null, matrix: new Map(), mDone: 0, mTotal: 0,
       rows: [], total: 0, next: 0, loadingRows: false, rowErr: '',
       f: { printings: new Set(), conds: new Set(), lang: 'English', direct: false, gold: false, minQty: 1 },
-      sort: 'total', group: false, rowTok: 0, facTok: 0, searchTok: 0,
+      sort: 'total', prefSort: 'total', preset: null, group: false, rowTok: 0, facTok: 0, searchTok: 0,
     };
 
     mount.innerHTML = isStore
       ? `<div class="bv-left">
-           <div class="bv-bar"><input class="txt bv-q" placeholder="Name or number (63, sv02 63)…" autocomplete="off" spellcheck="false"></div>
+           <div class="bv-bar"><button type="button" class="bv-nav" data-nav="-1" title="Back to the previous card" aria-label="Back" disabled>‹</button><button type="button" class="bv-nav" data-nav="1" title="Forward" aria-label="Forward" disabled>›</button><input class="txt bv-q" placeholder="Name or number (63, sv02 63)…" autocomplete="off" spellcheck="false"></div>
            <div class="bv-list"></div>
            <div style="padding:10px 12px;border-top:1px solid var(--line)"><button type="button" class="bv-link go bv-openall" style="width:100%;justify-content:center">Send this search to my buyer tab ↗</button></div>
          </div>
          <div class="bv-right"></div>`
       : `<div class="bv-left">
-           <div class="bv-bar"><input class="txt bv-q" placeholder="Name or number (063/193)…" autocomplete="off" spellcheck="false">
+           <div class="bv-bar"><button type="button" class="bv-nav" data-nav="-1" title="Back to the previous card" aria-label="Back" disabled>‹</button><button type="button" class="bv-nav" data-nav="1" title="Forward" aria-label="Forward" disabled>›</button><input class="txt bv-q" placeholder="Name or number (063/193)…" autocomplete="off" spellcheck="false">
              <select class="bv-line" aria-label="Game">${LINES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></div>
            <div class="bv-list"></div>
          </div>
@@ -147,9 +150,10 @@
         if (p.sort) B.sort = p.sort;
         B.group = !!p.group;
       }
+      B.prefSort = B.sort;
       const ls = q$('.bv-line'); if (ls) ls.value = B.line;
     }
-    const savePrefs = () => store.set('buyer', { line: B.line, lang: B.f.lang, direct: B.f.direct, gold: B.f.gold, minQty: B.f.minQty, sort: B.sort, group: B.group });
+    const savePrefs = () => store.set('buyer', { line: B.line, lang: B.f.lang, direct: B.f.direct, gold: B.f.gold, minQty: B.f.minQty, sort: B.prefSort, group: B.group });
 
     /* ---------------------------------------------------------------- marketplace calls (same ones the site's pages make) */
     async function api(path, body, signal) {
@@ -164,15 +168,28 @@
     async function searchMarket(q, line, signal) {
       const t = q.trim().replace(/^#\s*/, '');
       const m = /^(\d{1,3})\s*\/\s*(\d{1,3})$/.exec(t);
-      if (!m) return searchOnce(t, line, signal);
+      if (!m) {
+        // a name and a full number in either order ("jangmo-o 073/103"): search the name, keep the cards with that number
+        const nm = /(?:^|\s)#?(\d{1,3})\s*\/\s*(\d{1,3})(?=\s|$)/.exec(t);
+        const name = nm ? t.replace(nm[0], ' ').replace(/\s+/g, ' ').trim() : '';
+        if (nm && name) {
+          const z = (s) => String(s || '').replace(/^0+(?=\d)/, '');
+          const hits = (await searchOnce(name, line, signal, 60)).filter((p) => {
+            const [a, b] = String(p.num || '').split('/');
+            return z(a) === z(nm[1]) && z(b) === z(nm[2]);
+          });
+          if (hits.length) return hits;
+        }
+        return searchOnce(t, line, signal);
+      }
       const padded = `${m[1].padStart(3, '0')}/${m[2]}`, plain = `${Number(m[1])}/${m[2]}`;
       const first = await searchOnce(padded, line, signal);
       return first.length || padded === plain ? first : searchOnce(plain, line, signal);
     }
 
-    async function searchOnce(q, line, signal) {
+    async function searchOnce(q, line, signal, size) {
       const r0 = await api('/v1/search/request?q=' + encodeURIComponent(q) + '&isList=true', {
-        algorithm: 'sales_synonym_v2', from: 0, size: 24,
+        algorithm: 'sales_synonym_v2', from: 0, size: size || 24,
         filters: { term: line ? { productLineName: [line] } : {}, range: {}, match: {} },
         listingSearch: { filters: { term: { sellerStatus: 'Live', channelId: 0 }, range: { quantity: { gte: 1 } }, exclude: { channelExclusion: 0 } }, context: { cart: {} } },
         context: { cart: {}, shippingCountry: 'US' }, settings: { useFuzzySearch: true, didYouMean: {} }, sort: {},
@@ -250,10 +267,60 @@
       return `https://www.tcgplayer.com/product/${p.id}?${qs.toString()}`;
     };
 
-    function selectProduct(p) {
+    /** opts (from "Open in Buyer"): {printing, cond (full name), sort}. They apply to this card only;
+     *  filters that this card doesn't actually have are dropped once its facets arrive. */
+    /* Back / forward through the cards you've opened, remembering the filters and sort you had on each. */
+    B.hist = []; B.hi = -1;
+    const snap = () => ({ printings: [...B.f.printings], conds: [...B.f.conds], sort: B.sort });
+    function pushHist(p) {
+      if (B.hist[B.hi]) B.hist[B.hi].snap = snap(); // remember how this card looked when you left it
+      if (B.hist[B.hi] && B.hist[B.hi].p.id === p.id) { B.hist[B.hi].p = p; return; }
+      B.hist = B.hist.slice(0, B.hi + 1);
+      B.hist.push({ p, snap: null });
+      if (B.hist.length > 60) B.hist.shift();
+      B.hi = B.hist.length - 1;
+    }
+    function updateNav() {
+      const back = q$('.bv-nav[data-nav="-1"]'), fwd = q$('.bv-nav[data-nav="1"]');
+      if (!back || !fwd) return;
+      const prev = B.hist[B.hi - 1], next = B.hist[B.hi + 1];
+      back.disabled = !prev; fwd.disabled = !next;
+      back.title = prev ? 'Back to ' + prev.p.n : 'Back to the previous card';
+      fwd.title = next ? 'Forward to ' + next.p.n : 'Forward';
+    }
+    function go(d) {
+      const n = B.hi + d;
+      if (n < 0 || n >= B.hist.length) return;
+      if (B.hist[B.hi]) B.hist[B.hi].snap = snap();
+      B.hi = n;
+      const e = B.hist[n];
+      selectProduct(e.p, e.snap ? { restore: e.snap } : undefined, true);
+    }
+    mount.addEventListener('click', (e) => { const b = e.target.closest('.bv-nav'); if (b && !b.disabled) go(Number(b.dataset.nav)); });
+    mount.addEventListener('mouseup', (e) => { // the mouse's own back / forward buttons
+      if (e.button === 3) { e.preventDefault(); go(-1); } else if (e.button === 4) { e.preventDefault(); go(1); }
+    });
+
+    function selectProduct(p, opts, nav) {
+      if (!nav) pushHist(p);
       B.sel = p;
       B.facets = null; B.matrix = new Map(); B.rows = []; B.total = 0; B.streams = null; B.rowErr = '';
       B.f.printings.clear(); B.f.conds.clear();
+      B.preset = null;
+      B.sort = B.prefSort;
+      if (opts && (opts.printing || opts.cond || opts.sort)) {
+        B.preset = { printing: opts.printing || '', cond: opts.cond || '' };
+        if (opts.printing) B.f.printings.add(opts.printing);
+        if (opts.cond) B.f.conds.add(opts.cond);
+        if (opts.sort && SERVER_SORT[opts.sort]) B.sort = opts.sort;
+      }
+      if (opts && opts.restore) {
+        B.preset = {};
+        opts.restore.printings.forEach((v) => B.f.printings.add(v));
+        opts.restore.conds.forEach((v) => B.f.conds.add(v));
+        if (opts.restore.sort) B.sort = opts.restore.sort;
+      }
+      updateNav();
       renderList();
       if (isStore) { renderRight(); return; }
       renderRight();
@@ -270,14 +337,32 @@
         if (ftok !== B.facTok) return;
         const agg = f0.aggregations || {};
         B.facets = { total: f0.totalResults || 0, printing: agg.printing || [], condition: agg.condition || [], language: agg.language || [] };
+        // A preset type/condition this card doesn't have (e.g. a printing name TCGplayer words differently) would show nothing: drop it.
+        if (B.preset) {
+          const has = (arr, v) => (arr || []).some((x) => x.value === v && x.count > 0);
+          for (const v of [...B.f.printings]) if (!has(B.facets.printing, v)) B.f.printings.delete(v);
+          for (const v of [...B.f.conds]) if (!has(B.facets.condition, v)) B.f.conds.delete(v);
+          B.preset = null;
+        }
       } catch (e) { if (ftok !== B.facTok) return; B.facets = { total: 0, printing: [], condition: [], language: [] }; B.rowErr = e.message; }
       renderRight();
       loadRows(true);
       loadMatrix(ftok);
     }
 
+    // With a price-only sort the grid ranks and shows the price alone (no shipping), so it matches the list under it.
+    const priceOnly = () => B.sort === 'priceAsc' || B.sort === 'priceDesc';
+    const cellVal = (b) => (B.mxPriceOnly ? b.price : b.total);
+    function reloadMatrix() {
+      if (!B.facets) return;
+      B.matrix = new Map(); B.mDone = 0;
+      renderMatrix();
+      loadMatrix(++B.facTok);
+    }
     async function loadMatrix(ftok) {
       const p = B.sel;
+      B.mxPriceOnly = priceOnly();
+      const msort = B.mxPriceOnly ? SERVER_SORT.priceAsc : SERVER_SORT.total;
       const prints = (B.facets.printing || []).filter((x) => x.count > 0).map((x) => x.value);
       const jobs = [];
       for (const pr of prints) for (const [full] of COND) jobs.push([pr, full]);
@@ -288,7 +373,7 @@
           const [pr, full] = jobs[i++];
           try {
             const t = term(true); t.printing = [pr]; t.condition = [full];
-            const r = await listings(p.id, lbody(t, 0, 1));
+            const r = await listings(p.id, lbody(t, 0, 1, msort));
             if (ftok !== B.facTok) return;
             B.matrix.set(pr + '|' + full, { count: r.totalResults || 0, best: r.results[0] ? L.normListing(r.results[0]) : null });
           } catch (e) { if (ftok !== B.facTok) return; B.matrix.set(pr + '|' + full, { count: 0, best: null, err: true }); }
@@ -388,11 +473,12 @@
       const colBest = {}; // cheapest type in each condition column
       B.matrix.forEach((c, k) => {
         if (!c.best) return;
-        if (c.best.total < bestTotal) { bestTotal = c.best.total; bestKey = k; }
+        const v = cellVal(c.best);
+        if (v < bestTotal) { bestTotal = v; bestKey = k; }
         const col = k.split('|')[1];
-        if (!(col in colBest) || c.best.total < colBest[col]) colBest[col] = c.best.total;
+        if (!(col in colBest) || v < colBest[col]) colBest[col] = v;
       });
-      let h = `<h3><span>Cheapest by type and condition <span style="text-transform:none;letter-spacing:0;font-weight:600">(price + shipping, one card)</span></span><span>${B.mDone < B.mTotal ? `loading ${B.mDone}/${B.mTotal}…` : 'click a cell to filter'}</span></h3><div class="bvm"><div></div>${COND.map(([, s]) => `<div class="h">${s}</div>`).join('')}`;
+      let h = `<h3><span>Cheapest by type and condition <span style="text-transform:none;letter-spacing:0;font-weight:600">(${B.mxPriceOnly ? 'price only, no shipping' : 'price + shipping'}, one card)</span></span><span>${B.mDone < B.mTotal ? `loading ${B.mDone}/${B.mTotal}…` : 'click a cell to filter'}</span></h3><div class="bvm"><div></div>${COND.map(([, s]) => `<div class="h">${s}</div>`).join('')}`;
       for (const pr of prints) {
         h += `<div class="rl">${badge(pr)}<span>${esc(pr)}</span></div>`;
         for (const [full] of COND) {
@@ -400,7 +486,7 @@
           const sel = B.f.printings.has(pr) && B.f.conds.has(full) && B.f.printings.size === 1 && B.f.conds.size === 1;
           if (!c) h += '<div class="c ld"></div>';
           else if (!c.best) h += '<div class="c none"><b>–</b><small>none</small></div>';
-          else h += `<button type="button" class="c${k === bestKey ? ' best' : c.best.total === colBest[full] ? ' cb' : ''}${sel ? ' sel' : ''}" data-p="${esc(pr)}" data-c="${esc(full)}" title="${esc(c.best.seller)} · ${c.count} listing${c.count > 1 ? 's' : ''}"><b>${money(c.best.total)}</b><small>${k === bestKey ? '★ cheapest · ' : ''}${c.count} listed</small></button>`;
+          else h += `<button type="button" class="c${k === bestKey ? ' best' : cellVal(c.best) === colBest[full] ? ' cb' : ''}${sel ? ' sel' : ''}" data-p="${esc(pr)}" data-c="${esc(full)}" title="${esc(c.best.seller)} · ${c.count} listing${c.count > 1 ? 's' : ''}${B.mxPriceOnly ? ' · shipping not included' : ''}"><b>${money(cellVal(c.best))}</b><small>${k === bestKey ? '★ cheapest · ' : ''}${c.count} listed</small></button>`;
         }
       }
       el.innerHTML = h + '</div>';
@@ -443,7 +529,8 @@
         ? 'Loading listings…'
         : `<span><b>${B.total.toLocaleString('en-US')}</b> listing${B.total === 1 ? '' : 's'} match</span>${shown < B.total ? `<span>· showing ${shown}${B.sort === 'total' && !B.balanced ? ', the cheapest' : B.balanced ? ' (the cheapest of each type)' : ''}</span>` : ''}${B.loadingRows ? '<span>· loading more…</span>' : ''}${B.rowErr ? `<span class="e" style="color:var(--err)">${esc(B.rowErr)}</span>` : ''}`;
       if (!shown) { tb.innerHTML = B.loadingRows ? '<div class="sk" style="height:180px;margin:8px"></div>' : `<div class="bv-empty"><div><b>No listings match</b>Loosen a filter.</div></div>`; return; }
-      const bestTotal = Math.min(...rows.map((r) => r.total));
+      const rv = (r) => (priceOnly() ? r.price : r.total); // the highlighted row follows the sort: price alone, or price + shipping
+      const bestTotal = Math.min(...rows.map(rv));
       let h = `<div class="bvh"><span>Type</span><span>Cond</span><span class="r">Qty</span><span class="r">Price</span><span class="r">Ship</span><span class="r">Total</span><span>Seller</span><span></span><span></span></div>`;
       if (B.group) {
         const groups = new Map();
@@ -454,10 +541,10 @@
           const st = B.streams && B.streams.find((s) => s.key === pr);
           const of = st && st.total != null ? ` of ${st.total.toLocaleString('en-US')}` : order.length === 1 ? ` of ${B.total.toLocaleString('en-US')}` : '';
           h += `<div class="bvg"><div style="display:flex;gap:8px;align-items:center">${badge(pr)} ${esc(pr)}</div><span>${g.length}${of} shown · from ${money(Math.min(...g.map((x) => x.total)))}</span></div>`;
-          h += g.map((r) => rowHTML(r, r.total === bestTotal)).join('');
+          h += g.map((r) => rowHTML(r, rv(r) === bestTotal)).join('');
         }
       } else {
-        h += rows.map((r) => rowHTML(r, r.total === bestTotal)).join('');
+        h += rows.map((r) => rowHTML(r, rv(r) === bestTotal)).join('');
       }
       if (moreAvailable() && !B.loadingRows) h += `<button type="button" class="mini bv-more">Load more <span style="opacity:.6">(${(B.total - B.rows.length).toLocaleString('en-US')} left)</span></button>`;
       tb.innerHTML = h;
@@ -504,8 +591,9 @@
       else if (t.classList.contains('bf-sort')) {
         // price/quantity sorts are done by TCGplayer (so you get the true top of the list); the rest re-order what's loaded
         const prev = SERVER_SORT[B.sort] || SERVER_SORT.total, prevBal = B.balanced;
-        B.sort = t.value; savePrefs();
+        B.sort = t.value; B.prefSort = B.sort; savePrefs();
         if (prev === (SERVER_SORT[B.sort] || SERVER_SORT.total) && prevBal === isBalanced()) renderTable(); else loadRows(true);
+        if (priceOnly() !== !!B.mxPriceOnly) reloadMatrix(); // the grid follows: with or without shipping
       }
       else if (t.classList.contains('bf-group')) {
         const prevBal = B.balanced;
@@ -522,7 +610,13 @@
       return { id: Number(m[1]), n: t[0] || 'Card ' + m[1], s: t[1] || '', r: '', num: '', line: t[2] || '' };
     }
     function onShow() {
-      if (!isStore && !B.sel) { const p = productFromPage(); if (p) selectProduct(p); }
+      if (!isStore && !B.sel) {
+        const p = productFromPage();
+        if (p) {
+          const g = (k) => { const m = new RegExp('[?&]' + k + '=([^&]*)').exec(ctx.search || ''); return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : ''; };
+          selectProduct(p, { printing: g('tqa_print'), cond: g('tqa_cond'), sort: g('tqa_print') || g('tqa_cond') ? 'priceAsc' : '' });
+        }
+      }
       renderList(); if (!B.sel) renderRight();
       qEl.focus();
     }
@@ -534,9 +628,9 @@
 
     renderList(); renderRight();
     /** Open a specific card (sent from the seller tab). */
-    function openProduct(p) {
+    function openProduct(p, opts) {
       B.q = ''; qEl.value = '';
-      selectProduct(p);
+      selectProduct(p, opts);
     }
 
     return { load, onShow, prefill, openProduct, B, selectProduct, reloadAll, loadRows, render: () => { renderList(); renderRight(); } };

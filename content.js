@@ -160,15 +160,25 @@
   // Red = a listing's price is outdated (set more than N days ago); green = you added it tonight.
   let invRef = null; // the inventory module, which keeps track of price ages
   const oldOf = (id) => (invRef ? invRef.productOld(id) : { n: 0, days: 0 });
-  const ownSig = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n + '/' + d.days + '/' + o.tn + '/' + o.total; };
+  /** What you list of a card by condition: "NM ×2 · LP ×1" (with the finish letter, e.g. "H NM ×2 | R NM ×1", when it comes in several finishes). */
+  function stockText(id) {
+    const rows = invRef ? invRef.stockOf(id) : [];
+    if (!rows.length) { const t = owned.get(id) || 0; return t > 0 ? `×${t}` : ''; }
+    const ci = (r) => { const i = L.CONDS.findIndex((c) => c[0] === r.cond); return i < 0 ? 9 : i; };
+    const part = (rs) => rs.slice().sort((a, b) => ci(a) - ci(b)).map((r) => `${r.cond || r.name} ×${r.qty}`).join(' · ');
+    const fins = [...new Set(rows.map((r) => r.finish))].sort((a, b) => L.printRank(a) - L.printRank(b));
+    const multi = fins.length > 1 || (finKnown.get(id) || []).length > 1;
+    return multi ? fins.map((f) => `${L.finishBadge(f).code} ${part(rows.filter((r) => r.finish === f))}`).join(' | ') : part(rows);
+  }
+  const ownSig = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n + '/' + d.days + '/' + o.tn + '/' + o.total + '/' + stockText(id); };
   const ownClass = (id) => { const o = ownInfo(id), d = oldOf(id); return d.n ? ' old' : o.tn ? ' tn' : ''; };
   const ownPills = (id) => {
-    const o = ownInfo(id), d = oldOf(id);
+    const o = ownInfo(id), d = oldOf(id), st = stockText(id);
     return (
       (d.n ? `<span class="op old">⏱ ${d.days}d old</span>` : '') +
       (o.tn ? `<span class="op tn">Tonight ×${o.tn}</span>` : '') +
-      // a quiet note for plain listed cards (no highlight), so it's clear why they sit at the top
-      (o.total && !d.n && !o.tn ? `<span class="ls">you list ×${o.total}</span>` : '')
+      // always say what you have and in which condition, next to any highlight
+      (st ? `<span class="ls" title="What you list now">you list ${esc(st)}</span>` : '')
     );
   };
   function paintOwnEl(el) {
@@ -238,8 +248,34 @@
   const zkey = (s) => String(s || '').toLowerCase().replace(/^0+(?=\d)/, '');
   function parseNumberQuery(raw) {
     const q = String(raw || '').trim().replace(/^#\s*/, '');
-    const m = /^(?:(.+?)\s+)?#?([A-Za-z]{0,4}\d{1,3}[A-Za-z]{0,2})(?:\s*\/\s*([A-Za-z]{0,4}\d{1,3}))?$/.exec(q);
-    return m ? { words: (m[1] || '').trim(), num: m[2], total: m[3] || '' } : null;
+    const NUM = '([A-Za-z]{0,4}\\d{1,3}[A-Za-z]{0,2})(?:\\s*\\/\\s*([A-Za-z]{0,4}\\d{1,3}))?';
+    // "sv02 63", "jangmo-o 073/103", "63"
+    let m = new RegExp('^(?:(.+?)\\s+)?#?' + NUM + '$').exec(q);
+    if (m) return { words: (m[1] || '').trim(), num: m[2], total: m[3] || '' };
+    // number first: "073/103 jangmo-o"
+    m = new RegExp('^#?' + NUM + '\\s+(.+)$').exec(q);
+    return m ? { words: m[3].trim(), num: m[1], total: m[2] || '' } : null;
+  }
+  // The words weren't a set, so they're a card name ("jangmo-o 073/103"): search the name, keep the cards with that number.
+  async function nameNumberSearch(nq) {
+    if (globalCtl) globalCtl.abort();
+    globalCtl = new AbortController();
+    const want = L.numKey(nq.num), den = zkey(nq.total), out = [];
+    for (let page = 1; page <= 4; page++) {
+      const j = await postJSON(
+        URLS.search,
+        { SearchOptions: { SearchValue: nq.words, CategoryId: state.s.cat, SetNameId: 0, ItemsPerPage: 100, CurrentPageIndex: page, PageIndex: page, OnlyMyInventory: false } },
+        globalCtl.signal
+      );
+      const prods = (j.Products || []).map(compact);
+      for (const c of prods) {
+        if (L.numKey(c.num) !== want) continue;
+        if (den && zkey(String(c.num || '').split('/')[1]) !== den) continue;
+        out.push(c);
+      }
+      if (out.length >= 20 || !prods.length || page * 100 >= (j.TotalResults || 0)) break;
+    }
+    return out;
   }
   function matchSets(words) {
     const w = words.toLowerCase();
@@ -270,21 +306,28 @@
     const cat = state.s.cat;
     await loadSets(cat);
     const sets = nq.words ? matchSets(nq.words) : knownSets();
-    if (!sets.length) {
-      return { handled: !nq.words, results: [], hint: nq.words ? '' : 'Pick a set above, or type a set and number like “sv02 63” or “base 4”.' };
-    }
-    const pools = await Promise.all(sets.map((s) => loadSetProducts(cat, s.id).catch(() => [])));
-    const want = L.numKey(nq.num), den = zkey(nq.total);
-    const out = [];
-    for (const pool of pools) {
-      for (const c of pool) {
-        if (L.numKey(c.num) !== want) continue;
-        if (den && zkey(String(c.num || '').split('/')[1]) !== den) continue;
-        out.push(c);
+    const numLabel = '#' + nq.num + (nq.total ? '/' + nq.total : '');
+    let out = [];
+    if (sets.length) {
+      const pools = await Promise.all(sets.map((s) => loadSetProducts(cat, s.id).catch(() => [])));
+      const want = L.numKey(nq.num), den = zkey(nq.total);
+      for (const pool of pools) {
+        for (const c of pool) {
+          if (L.numKey(c.num) !== want) continue;
+          if (den && zkey(String(c.num || '').split('/')[1]) !== den) continue;
+          out.push(c);
+        }
       }
     }
+    if (nq.words && !out.length) {
+      // not a set name (or nothing with that number in it): treat the words as the card's name
+      out = await nameNumberSearch(nq);
+      if (out.length) return { handled: true, results: out, hint: '' };
+      if (!sets.length) return { handled: false, results: [], hint: '' }; // plain name search as a last resort
+    }
+    if (!sets.length) return { handled: true, results: [], hint: 'Pick a set above, or type a set and number like “sv02 63”, or a name and number like “jangmo-o 073/103”.' };
     const where = sets.map((s) => s.name).join(', ');
-    return { handled: true, results: out, hint: out.length ? '' : `No card #${nq.num}${nq.total ? '/' + nq.total : ''} in ${where}.` };
+    return { handled: true, results: out, hint: out.length ? '' : `No card ${numLabel} in ${where}.${nq.words ? '' : ' Add the card’s name or set to look further, like “jangmo-o ' + nq.num + (nq.total ? '/' + nq.total : '') + '”.'}` };
   }
   async function smartSearch(q) {
     state.numHint = '';
@@ -296,18 +339,26 @@
     return globalSearch(q); // not a number: plain name search
   }
 
+  // Saves that were sent but not yet confirmed by TCGplayer: sku -> {id, qty, price, exp}
+  const pendingSets = new Map();
+  const overlay = (raw) => raw.map((x) => {
+    const o = pendingSets.get(x.sku);
+    return o && o.exp > Date.now() ? { ...x, qty: o.qty, price: o.price } : x;
+  });
   function loadManage(id, { fresh = false, maxAge = 45000 } = {}) {
     const c = manageCache.get(id);
     if (!fresh && c && Date.now() - c.t < maxAge) return c.p;
     const p = fetch(URLS.manage(id), { credentials: 'same-origin' }).then(async (r) => {
       if (!r.ok) throw new Error('TCGplayer answered ' + r.status);
       if (/\/login|\/oauth/i.test(r.url)) throw new SessionError();
-      const rows = L.parseManage(await r.text());
-      if (!rows || !rows.length) throw new Error('Could not read this product’s listing options.');
+      const raw = L.parseManage(await r.text());
+      if (!raw || !raw.length) throw new Error('Could not read this product’s listing options.');
+      // `rows` shows what you just saved (TCGplayer's database can take a while to catch up); `raw` is what it actually says
+      const rows = overlay(raw);
       noteFinishes(id, rows); // every manage read teaches us which printings this card has
       noteOwned(id, rows); // ...and how many of it you currently list
       for (const f of manageHooks) { try { f(id, rows); } catch (e) { /* a listener must never break a read */ } }
-      return { rows };
+      return { rows, raw };
     });
     manageCache.set(id, { t: Date.now(), p });
     if (manageCache.size > 300) manageCache.delete(manageCache.keys().next().value);
@@ -360,7 +411,13 @@
         });
         if (!res.ok) throw new Error('TCGplayer answered ' + res.status);
         if (/\/login|\/oauth/i.test(res.url)) throw new SessionError();
-        await verifyItem(it);
+        // TCGplayer's database is slow to show a change, so hold this as "checking" for a minute before looking.
+        // Meanwhile the app shows what you just saved, so nothing looks stale and a second save starts from the right number.
+        it.sentAt = Date.now();
+        it.verifyAt = it.sentAt + (Number.isFinite(state.s.verifyDelay) ? state.s.verifyDelay : VERIFY_MS);
+        it.status = 'verifying'; it.msg = ''; it.vfail = 0;
+        pendingSets.set(it.sku, { id: it.id, qty: newQty, price: it.price, exp: it.sentAt + 5 * 60000 });
+        applyLocal(it, rows);
       }
     } catch (e) {
       it.status = 'error';
@@ -370,26 +427,75 @@
     persistLog();
   }
 
+  const VERIFY_MS = 60000; // how long a save stays "checking" before TCGplayer is asked what it holds
+  const fmtCd = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+  /** Right after a send: show the new numbers everywhere, as if TCGplayer had caught up already. */
+  function applyLocal(it, rows) {
+    manageCache.delete(it.productId);
+    const next = rows.map((r) => (r.sku === it.sku ? { ...r, qty: it.expectQty, price: it.price } : r));
+    noteOwned(it.productId, next);
+    for (const f of manageHooks) { try { f(it.productId, next); } catch (e) { /* ignore */ } }
+    // Adding sets the price too, so that restarts the price's age. (A plain qty edit leaves the price as it was.)
+    if (it.kind !== 'set' && invRef) invRef.touch(it.sku, it.price);
+  }
+
   async function verifyItem(it) {
-    const { rows } = await loadManage(it.productId, { fresh: true });
-    const r = rows.find((x) => x.sku === it.sku);
+    const { raw } = await loadManage(it.productId, { fresh: true });
+    const r = raw.find((x) => x.sku === it.sku);
     const okQty = r && (r.qty || 0) === it.expectQty;
     const okPrice = r && Math.abs((r.price || 0) - it.price) < 0.005;
+    // From here on the real numbers rule: stop overlaying this save, and refresh everything that showed it.
+    const mine = pendingSets.get(it.sku);
+    if (mine && mine.id === it.id) pendingSets.delete(it.sku);
+    manageCache.delete(it.productId);
+    const shown = overlay(raw);
+    noteOwned(it.productId, shown);
+    for (const f of manageHooks) { try { f(it.productId, shown); } catch (e) { /* ignore */ } }
     if (okQty && okPrice) {
       it.status = 'done';
       it.msg = it.kind === 'set' ? `Updated · ×${it.expectQty} at $${L.fmt(it.price)}`
         : it.kind === 'entry' && it.before > 0 ? `Set ×${it.expectQty} (was ×${it.before})`
         : `Saved ×${it.expectQty}`;
-      // Adding sets the price too, so that restarts the price's age. (A plain qty edit leaves the price as it was.)
       if (it.kind !== 'set' && invRef) invRef.touch(it.sku, it.price);
     } else {
-      it.status = 'error';
-      it.msg = `Sent, but TCGplayer shows ×${r ? r.qty ?? 0 : '?'} at $${r ? L.fmt(r.price) : '?'} — check it.`;
+      // Not an error: TCGplayer often takes a few minutes to show a change. Say so and let them look again.
+      it.status = 'unconfirmed';
+      it.msg = `TCGplayer ${r && (r.qty || r.price) ? `still shows ×${r.qty || 0} at $${L.fmt(r.price)}` : 'doesn’t show it yet'}. Its database can lag a few minutes, so press Recheck shortly.`;
     }
   }
 
+  /** Once a second: tick the countdowns and confirm anything whose minute is up (a few at a time). */
+  const checking = new Set();
+  function verifyTick() {
+    const now = Date.now();
+    if (state.open) root.querySelectorAll('.cd[data-until]').forEach((el) => { el.textContent = fmtCd(Number(el.dataset.until) - now); });
+    for (const it of state.queue) {
+      if (checking.size >= 3) break;
+      if (it.status !== 'verifying' || checking.has(it.id) || (it.verifyAt || 0) > now) continue;
+      checking.add(it.id);
+      runVerify(it).finally(() => checking.delete(it.id));
+    }
+  }
+  async function runVerify(it) {
+    // If you changed this same listing again afterwards, that later save is the one to confirm.
+    const later = state.queue.find((x) => x !== it && x.sku === it.sku && x.sent && (x.sentAt || 0) > (it.sentAt || 0) && ['verifying', 'done', 'unconfirmed'].includes(x.status));
+    if (later) {
+      it.status = 'done'; it.msg = 'Replaced by a later change to the same listing';
+    } else {
+      try { await verifyItem(it); }
+      catch (e) {
+        it.vfail = (it.vfail || 0) + 1;
+        if (it.vfail >= 6) { it.status = 'error'; it.msg = `${e.message} — couldn’t confirm. Recheck before retrying.`; }
+        else it.verifyAt = Date.now() + 15000; // couldn't reach TCGplayer: try again shortly
+      }
+    }
+    renderQueue(); persistLog();
+  }
+  setInterval(verifyTick, 1000);
+
   async function persistLog() {
-    const keep = state.queue.filter((x) => x.status === 'done' || x.status === 'dry').slice(0, 1000);
+    const keep = state.queue.filter((x) => x.status === 'done' || x.status === 'dry' || x.status === 'verifying' || x.status === 'unconfirmed').slice(0, 1000);
     await store.set('log', keep);
   }
 
@@ -538,6 +644,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .st.done{background:rgba(61,220,151,.18);color:var(--ok)}
 .st.dry{background:rgba(255,180,84,.16);color:var(--warn)}
 .st.error{background:rgba(255,107,122,.18);color:var(--err)}
+.st.verifying{background:rgba(82,199,240,.14);box-shadow:0 0 0 2px rgba(82,199,240,.5);animation:ring 1.6s infinite ease-in-out}
+.st.unconfirmed{background:rgba(255,180,84,.18);color:var(--warn)}
+@keyframes ring{50%{box-shadow:0 0 0 5px rgba(82,199,240,.12)}}
+.qi.unconfirmed{border-color:rgba(255,180,84,.4)}
+.qi .msg .cd{font-variant-numeric:tabular-nums;color:var(--acc2)}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes pulse{50%{opacity:.35}}
 .qi.error{border-color:rgba(255,107,122,.4)}
@@ -574,7 +685,20 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .ownrow:empty{display:none}
 .op{font:800 10px/1 ui-sans-serif,system-ui,sans-serif;letter-spacing:.4px;text-transform:uppercase;padding:4px 7px;border-radius:6px;white-space:nowrap}
 .op.old{background:#ff4d5e;color:#fff;box-shadow:0 0 12px rgba(255,77,94,.55)}
-.ls{font-size:11px;font-weight:700;color:var(--acc2);opacity:.85;letter-spacing:.2px}
+.ls{font-size:11px;font-weight:700;color:var(--acc2);opacity:.9;letter-spacing:.2px;flex-basis:100%;line-height:1.3}
+.have{margin:2px 0 6px;padding:10px 12px;border:1px solid rgba(82,199,240,.35);background:rgba(82,199,240,.07);border-radius:12px}
+.have.none{border-color:var(--line);background:transparent;color:var(--dim);font-size:12.5px}
+.have .ht{font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--acc2);font-weight:800;margin-bottom:6px}
+.have .hr{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0}
+.have .hf{font-weight:700;font-size:12.5px;min-width:96px}
+.hp{font:inherit;font-size:12.5px;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:4px 9px;cursor:pointer}
+.hp:hover{border-color:rgba(255,255,255,.3)}
+.hp b{color:var(--acc2)}
+.hp i{font-style:normal;color:var(--mute);margin-left:3px}
+.hp.old{border-color:#ff4d5e;background:rgba(255,77,94,.14)}
+.hp.tn{border-color:rgba(61,220,151,.5);background:rgba(61,220,151,.1)}
+.chip small .hv{color:var(--acc2)}
+.chip.have-it{box-shadow:inset 0 -2px 0 var(--acc2)}
 .op.tn{background:rgba(61,220,151,.18);color:#6ff0b6;box-shadow:inset 0 0 0 1px rgba(61,220,151,.45)}
 .banner{border-radius:12px;padding:11px 13px;margin:0 0 14px;display:flex;flex-direction:column;gap:3px}
 .banner b{font-size:14px}
@@ -707,7 +831,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     }
     const url = msg.type === 'search'
       ? `https://www.tcgplayer.com/?tqa=buy&tqa_q=${encodeURIComponent(msg.q || '')}`
-      : `https://www.tcgplayer.com/product/${msg.id}?Language=English&tqa=buy`;
+      : `https://www.tcgplayer.com/product/${msg.id}?Language=English&tqa=buy${msg.printing ? '&tqa_print=' + encodeURIComponent(msg.printing) : ''}${msg.cond ? '&tqa_cond=' + encodeURIComponent(msg.cond) : ''}`;
     window.open(url, '_blank', 'noopener');
     toast('No buyer tab is open yet, so I opened one');
     return 'opened';
@@ -723,7 +847,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       lastBuyerNonce = req.nonce;
       openApp();
       if (req.type === 'search') buy.prefill(req.q || '');
-      else buy.openProduct({ id: req.id, n: req.n || 'Card ' + req.id, s: req.s || '', r: req.r || '', num: req.num || '', line: req.line || '' });
+      else buy.openProduct({ id: req.id, n: req.n || 'Card ' + req.id, s: req.s || '', r: req.r || '', num: req.num || '', line: req.line || '' }, { printing: req.printing || '', cond: req.cond || '', sort: req.sort || '' });
       toast('Opened from your seller tab');
     });
   }
@@ -1123,6 +1247,29 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       (tn ? `<div class="banner tn"><b>Added tonight · ×${tn}</b><span>${esc(tnBits.join('  ·  '))}</span></div>` : '')
     );
   }
+  /** "You list now": every finish and condition you have stock in, with counts and prices. Click one to jump to it. */
+  function haveBoxHTML(rows) {
+    const stocked = rows.filter((r) => r.qty > 0);
+    if (!stocked.length) return `<div class="have none">You don't list this card yet.</div>`;
+    const ci = (r) => { const i = L.CONDS.findIndex((c) => c[0] === r.cond); return i < 0 ? 9 : i; };
+    const fins = [...new Set(stocked.map((r) => r.finish))].sort((a, b) => L.printRank(a) - L.printRank(b));
+    return `<div class="have"><div class="ht">You list now</div>${fins.map((f) => {
+      const b = L.finishBadge(f);
+      const pills = stocked.filter((r) => r.finish === f).sort((x, y) => ci(x) - ci(y)).map((r) => {
+        const o = skuOld(r), tn = skuTn(r);
+        return `<button type="button" class="hp${o ? ' old' : tn ? ' tn' : ''}" data-hfin="${esc(r.finish)}" data-hcond="${esc(r.cond || '')}" title="${esc(r.name)}${o ? ' · price set ' + o.days + ' days ago' : ''}"><b>${esc(r.cond || r.name)}</b> ×${r.qty}${r.price ? ` <i>$${L.fmt(r.price)}</i>` : ''}</button>`;
+      }).join('');
+      return `<div class="hr"><span class="fb ${b.kind}" title="${esc(f)}">${esc(b.code)}</span><span class="hf">${esc(f)}</span>${pills}</div>`;
+    }).join('')}</div>`;
+  }
+  function jumpTo(finish, cond) {
+    const s = state.sel; if (!s || s.loading || s.error) return;
+    const r = s.rows.find((x) => x.finish === finish && (x.cond || '') === cond);
+    if (!r) return;
+    s.finish = finish; s.cond = r.cond;
+    repriceForRow(s); s.outlierOK = false;
+    renderEntry(focusedId());
+  }
   const focusedId = () => (root.activeElement && (root.activeElement.id === 'qty' || root.activeElement.id === 'price') ? root.activeElement.id : 'qty');
 
   function renderEntry(focusId) {
@@ -1156,16 +1303,21 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const fins = finishes();
     const finChips =
       fins.length > 1
-        ? `<div class="lbl"><span>Finish</span><span>Alt + ← →</span></div><div class="chips">${fins.map((f) => `<div class="chip ${f === s.finish ? 'on' : ''}" data-fin="${esc(f)}"><b>${esc(f)}</b>${qMark(s.rows.filter((r) => r.finish === f))}</div>`).join('')}</div>`
+        ? `<div class="lbl"><span>Finish</span><span>Alt + ← →</span></div><div class="chips">${fins.map((f) => {
+            const n = s.rows.filter((r) => r.finish === f).reduce((a, r) => a + (r.qty || 0), 0);
+            return `<div class="chip ${f === s.finish ? 'on' : ''}${n ? ' have-it' : ''}" data-fin="${esc(f)}"><b>${esc(f)}</b>${qMark(s.rows.filter((r) => r.finish === f))}${n ? `<small><b class="hv">×${n}</b> listed</small>` : ''}</div>`;
+          }).join('')}</div>`
         : '';
     const hasConds = s.rows.some((r) => r.cond);
     const condChips = hasConds
       ? `<div class="lbl"><span>Condition</span><span>Alt + 1–5</span></div><div class="chips">${L.CONDS.map(([code, full], i) => {
           const r = s.rows.find((x) => x.finish === s.finish && x.cond === code);
-          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}" data-cond="${code}" title="${full}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark([r]) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}</small></div>`;
+          const have = r && r.qty > 0 ? r.qty : 0;
+          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}${have ? ' have-it' : ''}" data-cond="${code}" title="${full}${have ? ' · you list ×' + have : ''}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark([r]) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}${have ? ` · <b class="hv">×${have}</b>` : ''}</small></div>`;
         }).join('')}</div>`
       : '';
     el.innerHTML = `${ownBannerHTML(s.rows)}${head.replace('%OWN%', '')}
+      ${haveBoxHTML(s.rows)}
       ${finChips}${condChips}
       <div class="lbl"><span>Quantity & price</span></div>
       <div class="fields">
@@ -1262,7 +1414,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const value = saved.reduce((n, x) => n + addOf(x) * x.price, 0);
     $('qtotal').textContent = q.length ? `${cards} cards · $${value.toFixed(2)}` : '';
     $('stats').innerHTML = q.length
-      ? `<span class="stat"><b>${cnt('done') + cnt('dry')}</b> ${cnt('dry') && !cnt('done') ? 'dry-run' : 'saved'}</span><span class="stat"><b>${cnt('pending') + cnt('saving')}</b> in flight</span>${cnt('error') ? `<span class="stat" style="color:var(--err)"><b>${cnt('error')}</b> need attention</span>` : ''}`
+      ? `<span class="stat"><b>${cnt('done') + cnt('dry')}</b> ${cnt('dry') && !cnt('done') ? 'dry-run' : 'saved'}</span><span class="stat"><b>${cnt('pending') + cnt('saving')}</b> in flight</span>${cnt('verifying') ? `<span class="stat"><b>${cnt('verifying')}</b> checking</span>` : ''}${cnt('unconfirmed') ? `<span class="stat" style="color:var(--warn)"><b>${cnt('unconfirmed')}</b> unconfirmed</span>` : ''}${cnt('error') ? `<span class="stat" style="color:var(--err)"><b>${cnt('error')}</b> need attention</span>` : ''}`
       : '';
     // Keyed update: only rows whose status/message changed are rebuilt, so nothing re-animates or reloads images.
     const list = $('qlist');
@@ -1275,7 +1427,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       list.querySelector('.empty')?.remove();
       const items = q.slice(0, 200);
       items.forEach((x, i) => {
-        const sig = x.status + '|' + x.msg + '|' + x.qty + '|' + x.price + '|' + !!x.sent + '|' + (x.kind || '');
+        const sig = x.status + '|' + x.msg + '|' + x.qty + '|' + x.price + '|' + !!x.sent + '|' + (x.kind || '') + '|' + (x.status === 'verifying' ? x.verifyAt : '');
         let el = qEls.get(x.id);
         if (!el) {
           el = document.createElement('div');
@@ -1299,16 +1451,22 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   const queueListeners = [];
   const qEls = new Map();
   function qiHTML(x) {
-    const icon = { pending: '', saving: '', done: '✓', dry: '◌', error: '!' }[x.status];
-    const cls = { done: 'o', dry: 'w', error: 'e' }[x.status] || '';
-    const act = x.status === 'error' ? (x.sent ? `<button class="mini" data-act="recheck" data-id="${x.id}">Recheck</button>` : `<button class="mini" data-act="retry" data-id="${x.id}">Retry</button>`) : '';
+    const icon = { pending: '', saving: '', verifying: '', done: '✓', dry: '◌', unconfirmed: '?', error: '!' }[x.status];
+    const cls = { done: 'o', dry: 'w', unconfirmed: 'w', error: 'e' }[x.status] || '';
+    const act = x.status === 'error' ? (x.sent ? `<button class="mini" data-act="recheck" data-id="${x.id}">Recheck</button>` : `<button class="mini" data-act="retry" data-id="${x.id}">Retry</button>`)
+      : x.status === 'unconfirmed' ? `<button class="mini" data-act="recheck" data-id="${x.id}">Recheck</button>`
+      : x.status === 'verifying' ? `<button class="mini" data-act="recheck" data-id="${x.id}" title="Don’t wait for the minute">Check now</button>` : '';
+    const msg = x.status === 'verifying'
+      ? `<div class="msg">Sent. Checking TCGplayer in <b class="cd" data-until="${x.verifyAt || 0}">${fmtCd((x.verifyAt || 0) - Date.now())}</b> (its database is slow)</div>`
+      : x.msg ? `<div class="msg ${cls}">${esc(x.msg)}</div>` : '';
     return `<div class="st ${x.status}">${icon}</div><img loading="lazy" decoding="async" src="${img(x.productId, 75)}" alt="">
       <div class="grow"><div class="t">${esc(x.name)}</div>
       <div class="m">${x.kind === 'set' ? '<b class="ek">EDIT</b> ' : ''}${esc(x.cond || x.condName)}${x.finish && x.finish !== 'Normal' ? ' · ' + esc(x.finish) : ''} · ×${x.qty} · $${L.fmt(x.price)}</div>
-      ${x.msg ? `<div class="msg ${cls}">${esc(x.msg)}</div>` : ''}</div>${act}`;
+      ${msg}</div>${act}`;
   }
 
   async function recheck(it) {
+    if (it.status === 'verifying') { it.verifyAt = 0; verifyTick(); return; } // "Check now": skip the rest of the wait
     it.status = 'saving'; it.msg = 'Checking…'; renderQueue();
     try { await verifyItem(it); } catch (e) { it.status = 'error'; it.msg = e.message; }
     renderQueue(); persistLog();
@@ -1470,7 +1628,14 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     const s = state.sel; if (!s) return;
     const fin = e.target.closest('[data-fin]'); if (fin) return setFinish(fin.dataset.fin);
     const cond = e.target.closest('[data-cond]'); if (cond) return setCond(cond.dataset.cond);
-    if (e.target.closest('#sendbuyer')) { sendToBuyer({ type: 'product', id: s.p.id, n: s.p.n, s: s.p.s, r: s.p.r, num: s.p.num, line: s.p.line }); return; }
+    const hp = e.target.closest('[data-hfin]');
+    if (hp) { jumpTo(hp.dataset.hfin, hp.dataset.hcond); return; }
+    if (e.target.closest('#sendbuyer')) {
+      // open it on the condition and type you have selected, sorted by price alone (no shipping)
+      const full = (L.CONDS.find((c) => c[0] === s.cond) || [])[1] || '';
+      sendToBuyer({ type: 'product', id: s.p.id, n: s.p.n, s: s.p.s, r: s.p.r, num: s.p.num, line: s.p.line, printing: s.finish || '', cond: full, sort: 'priceAsc' });
+      return;
+    }
     const pill = e.target.closest('[data-set]');
     if (pill && pill.dataset.set !== '') { s.price = Number(pill.dataset.set).toFixed(2); s.priceSrc = pill.dataset.src || 'manual'; s.outlierOK = false; renderEntry('price'); return; }
     if (e.target.closest('#addbtn')) return addToQueue();
@@ -1576,6 +1741,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     catalogSearch: (q) => smartSearch(q), // seller portal: find the card in the portal's own catalog (names or numbers)
     sendToBuyer,
     pathname: window.__TQA_PATH || location.pathname, title: window.__TQA_TITLE || document.title,
+    search: window.__TQA_SEARCH || location.search,
   });
   // On www.tcgplayer.com only the buyer view exists; on the seller portal you can be in either mode.
   const effTab = () => (IS_STORE ? state.s.tab : 'buy');
@@ -1613,6 +1779,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     state.s = { ...DEFAULTS, ...saved, recents: { ...(saved.recents || {}) } };
     const log = await store.get('log', []);
     state.queue = log.map((x) => ({ ...x }));
+    // saves that were still being confirmed when the page closed: show them as saved and keep confirming
+    for (const x of state.queue) {
+      if (x.status === 'verifying' && x.sku && Date.now() - (x.sentAt || 0) < 5 * 60000) pendingSets.set(x.sku, { id: x.id, qty: x.expectQty, price: x.price, exp: (x.sentAt || Date.now()) + 5 * 60000 });
+    }
     const fin = await store.get('finishes', {});
     for (const [k, v] of Object.entries(fin)) if (Array.isArray(v)) finKnown.set(Number(k), v);
     document.documentElement.appendChild(host);

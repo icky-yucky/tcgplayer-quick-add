@@ -221,7 +221,8 @@
   function tonightMaps(queue, cutoff) {
     const byProduct = new Map(), bySku = new Map();
     for (const x of queue) {
-      if (x.status !== 'done' || x.kind === 'set' || !(x.t >= cutoff)) continue;
+      // a save that's sent but still being confirmed (TCGplayer's database lags) counts, so a card isn't entered twice
+      if (!(x.status === 'done' || x.status === 'verifying' || x.status === 'unconfirmed') || x.kind === 'set' || !(x.t >= cutoff)) continue;
       // an entry sets the quantity, so what it added is how much the count went up; older "add" items added exactly qty
       const added = x.kind === 'entry' ? Math.max(0, x.delta || 0) : x.qty;
       if (!added) continue;

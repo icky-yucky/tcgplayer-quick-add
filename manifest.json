@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TCGplayer Quick Add",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "A fast, keyboard-first way to add cards to your TCGplayer seller inventory. Press Alt+Q on the seller portal.",
   "permissions": [
     "storage"
