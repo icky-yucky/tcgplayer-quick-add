@@ -50,14 +50,14 @@ Press **Alt+I** (or click Inventory). The first time it reads everything you lis
 
 ## Buyer mode
 
-Open any card on `www.tcgplayer.com` (product or search pages), press **Alt+Q**, and the overlay opens in Buyer mode on that card. You can also search for any card in the overlay.
+Open `www.tcgplayer.com` on **any page** (the home page is fine), press **Alt+Q**, and search for any card right in the overlay. You never need to browse TCGplayer's product pages one by one: pick a card, compare, pick the next. If you happen to be on a card's page, it opens straight to that card. (The extension stays off cart, checkout, account and login pages.)
 
 - **Cheapest by type and condition**: a grid with a row per printing (Normal, Holofoil, Reverse Holofoil…) and a column per condition, each cell showing the cheapest price + shipping and how many listings exist. The overall cheapest is starred, the cheapest in each condition is green. **Click a cell** to see just those listings (click again to clear). That is the "cheapest Near Mint Reverse Holo" answer in one click.
 - **Filters**: type and condition chips (with counts, pick several), language, Direct only, Gold Star only, minimum quantity.
 - **Sorting**: price + shipping, **type then condition then price**, condition then type, price only (either way), most copies, best seller rating. Price and quantity sorts are done by TCGplayer, so you get the true top of the list. **Group by type** splits the list under a header per printing; when you sort or group by type, each type is loaded on its own so cheap Normals never push the Reverse Holos off the list.
 - Up to 300 listings load at first (more with **Load more**). Each row has an **Open ↗** link that takes you to that card on TCGplayer with the same type, condition and language already selected. Nothing is ever bought for you.
 
-On the seller portal the **Buyer** tab is a card finder: TCGplayer only lets its own pages read marketplace listings, so picking a card there opens it on tcgplayer.com with the overlay already in Buyer mode.
+**Why the listings aren't inside the seller portal view.** TCGplayer only serves its marketplace listings to its own website: the listings service answers anything else with "403 Forbidden", browsers won't let the seller portal read it, and TCGplayer pages can't be embedded. This tool does not try to get around that. So on the seller portal the **Buyer** tab is a card finder, and **Open the Buyer view on TCGplayer** carries your search over to a tcgplayer.com tab where the full comparison lives. Keep that tab open next to the portal tab and flip between them.
 
 ## Keys
 
@@ -86,5 +86,5 @@ Click the pill twice to go **LIVE**. Do one test change first and check it in th
 - This is an **unofficial** tool and is not affiliated with or endorsed by TCGplayer. Use it with your own seller account, at your own risk, and check TCGplayer's terms of service for automation before relying on it.
 - Adding **adds** to what you already list for that exact condition and finish. Editing in the Inventory tab **sets** the exact quantity and price.
 - This uses TCGplayer's internal endpoints (the same ones its own pages use). They are undocumented, so a TCGplayer update could break it. Buyer mode makes a handful of small requests when you open a card (one per type and condition, plus pages of listings).
-- The extension now also runs on `www.tcgplayer.com/product/*` and `/search/*`, so your browser may ask you to approve that extra access when you reload it.
+- The extension also runs on `www.tcgplayer.com` (except cart, checkout, account, login and orders pages), so your browser may ask you to approve that extra access when you reload it.
 - It does not touch your inventory visibility. If your inventory status is Hidden, new listings stay hidden until you turn it live in the portal.

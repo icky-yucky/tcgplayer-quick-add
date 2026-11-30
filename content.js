@@ -7,6 +7,8 @@
   // The seller tools only work on the seller portal; the buyer tools only on www.tcgplayer.com (TCGplayer lets only its own pages read listings).
   const HOST = window.__TQA_HOST || location.hostname;
   const IS_STORE = HOST === 'store.tcgplayer.com';
+  // Never run on the buyer-side account, cart or payment pages (the manifest excludes them too).
+  if (!IS_STORE && /^\/(cart|checkout|account|login|signin|sign-in|orders?|password|payment)/i.test(window.__TQA_PATH || location.pathname)) return;
 
   /* ------------------------------------------------------------------ constants */
   const GAMES = [
@@ -1372,7 +1374,9 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       loadSets(state.s.cat);
       if (state.s.setId) refreshPool();
     } else if (/[?&]tqa=buy\b/.test(window.__TQA_SEARCH || location.search)) {
-      openApp(); // we were sent here from the seller portal to compare a card
+      openApp(); // we were sent here from the seller portal to compare cards
+      const m = /[?&]tqa_q=([^&]*)/.exec(window.__TQA_SEARCH || location.search);
+      if (m) buy.prefill(decodeURIComponent(m[1].replace(/\+/g, ' ')));
     }
   })();
 

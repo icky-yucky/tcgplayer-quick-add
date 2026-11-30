@@ -124,6 +124,7 @@
       ? `<div class="bv-left">
            <div class="bv-bar"><input class="txt bv-q" placeholder="Find a card to compare…" autocomplete="off" spellcheck="false"></div>
            <div class="bv-list"></div>
+           <div style="padding:10px 12px;border-top:1px solid var(--line)"><a class="bv-link go bv-openall" style="width:100%;justify-content:center" href="https://www.tcgplayer.com/?tqa=buy" target="_blank" rel="noopener">Open the Buyer view on TCGplayer ↗</a></div>
          </div>
          <div class="bv-right"></div>`
       : `<div class="bv-left">
@@ -451,7 +452,10 @@
     }
 
     /* ---------------------------------------------------------------- events */
-    qEl.addEventListener('input', (e) => { B.q = e.target.value; runSearch(); });
+    // From the seller portal, one click carries your search over to the buyer view.
+    const openAll = q$('.bv-openall');
+    const syncOpenAll = () => { if (openAll) openAll.href = 'https://www.tcgplayer.com/?tqa=buy' + (B.q.trim() ? '&tqa_q=' + encodeURIComponent(B.q.trim()) : ''); };
+    qEl.addEventListener('input', (e) => { B.q = e.target.value; syncOpenAll(); runSearch(); });
     qEl.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') { e.preventDefault(); setActive(B.active + 1); }
       else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(B.active - 1); }
@@ -509,8 +513,13 @@
       qEl.focus();
     }
 
+    /** Start with a search already typed (used when the seller portal sends you here). */
+    function prefill(q) {
+      B.q = q; qEl.value = q; syncOpenAll(); runSearch();
+    }
+
     renderList(); renderRight();
-    return { load, onShow, B, selectProduct, reloadAll, loadRows, render: () => { renderList(); renderRight(); } };
+    return { load, onShow, prefill, B, selectProduct, reloadAll, loadRows, render: () => { renderList(); renderRight(); } };
   }
 
   root.TQA_BUY = { create, CSS };

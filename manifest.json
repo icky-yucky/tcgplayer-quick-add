@@ -1,13 +1,20 @@
 {
   "manifest_version": 3,
   "name": "TCGplayer Quick Add",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "A fast, keyboard-first way to add cards to your TCGplayer seller inventory. Press Alt+Q on the seller portal.",
   "permissions": ["storage"],
   "host_permissions": ["https://store.tcgplayer.com/*"],
   "content_scripts": [
     {
-      "matches": ["https://store.tcgplayer.com/admin/*", "https://www.tcgplayer.com/product/*", "https://www.tcgplayer.com/search/*"],
+      "matches": ["https://store.tcgplayer.com/admin/*", "https://www.tcgplayer.com/*"],
+      "exclude_matches": [
+        "https://www.tcgplayer.com/cart*",
+        "https://www.tcgplayer.com/checkout*",
+        "https://www.tcgplayer.com/account*",
+        "https://www.tcgplayer.com/login*",
+        "https://www.tcgplayer.com/orders*"
+      ],
       "js": ["lib.js", "inventory.js", "buyer.js", "content.js"],
       "run_at": "document_idle"
     }
