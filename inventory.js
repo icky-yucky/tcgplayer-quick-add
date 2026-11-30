@@ -631,6 +631,9 @@ button.op.old:hover{filter:brightness(1.12)}
       load, onShow, maybeSync, sync, render, S,
       subscribe: (f) => S.subs.push(f),
       productOld, isOld, ageDays, touch, markCurrent, settingsChanged,
+      // every in-stock listing as last read (the Reprice tab exports and compares against these)
+      rows: () => L.invRows([...S.items.values()], 1),
+      syncedAt: () => S.syncedAt, isSyncing: () => S.syncing,
       // what you list of a card right now, per finish and condition (from the last read of that card)
       stockOf: (pid) => { const it = S.items.get(pid); return it ? it.rows.filter((r) => r.qty > 0).map((r) => ({ cond: r.cond, finish: r.finish, qty: r.qty, name: r.name })) : []; },
       hasStock: (pid) => { const it = S.items.get(pid); return !!it && it.rows.some((r) => r.qty > 0); },

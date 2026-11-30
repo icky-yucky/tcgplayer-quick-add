@@ -422,14 +422,27 @@
 
   /* ------------------------------------------------------------------ save worker */
   // Up to 3 saves at once, but never two for the same card (quantities are read-then-written).
-  let active = 0;
+  // Bulk repricing from the Reprice tab is marked `slow`: one at a time with a pause between, so a big batch goes out
+  // at roughly the pace of someone editing listings by hand rather than as a burst. Normal saves are unaffected.
+  const SLOW_GAP = 900;
+  let active = 0, slowBusy = false, slowNext = 0, slowTimer = 0;
   const busy = new Set();
   function pump() {
     while (active < 3) {
-      const it = state.queue.slice().reverse().find((x) => x.status === 'pending' && !busy.has(x.productId));
+      const gated = slowBusy || Date.now() < slowNext;
+      const it = state.queue.slice().reverse().find((x) => x.status === 'pending' && !busy.has(x.productId) && !(x.slow && gated));
       if (!it) break;
       active++; busy.add(it.productId); it.status = 'saving';
-      saveItem(it).finally(() => { active--; busy.delete(it.productId); pump(); });
+      if (it.slow) slowBusy = true;
+      saveItem(it).finally(() => {
+        active--; busy.delete(it.productId);
+        if (it.slow) { slowBusy = false; slowNext = Date.now() + (Number.isFinite(state.s.slowGap) ? state.s.slowGap : SLOW_GAP); }
+        pump();
+      });
+    }
+    // more bulk items waiting only on the pause: look again when it ends
+    if (!slowTimer && !slowBusy && state.queue.some((x) => x.slow && x.status === 'pending')) {
+      slowTimer = setTimeout(() => { slowTimer = 0; pump(); }, Math.max(50, slowNext - Date.now() + 10));
     }
   }
 
@@ -437,10 +450,20 @@
     it.status = 'saving'; it.msg = ''; renderQueue();
     try {
       // Read your current quantity right before writing (cache only if it is a few seconds old).
-      const { rows } = await loadManage(it.productId, { maxAge: 15000 });
+      // (a repricing change reads fresh: it must see the quantity and price as they are this moment)
+      const { rows } = await loadManage(it.productId, { maxAge: it.keepQty || it.guardPrev != null ? 0 : 15000 });
       const row = rows.find((r) => r.sku === it.sku);
       if (!row) throw new Error('That condition is no longer offered for this card.');
       const existing = row.qty || 0;
+      // Repricing from the Reprice tab: only the price may change, so leave the quantity exactly as it is right now
+      // (it may have sold since the inventory was read), and don't touch a price you've changed by hand since.
+      if (it.guardPrev != null && Math.abs((row.price || 0) - it.guardPrev) >= 0.005) {
+        it.status = 'error'; it.sent = false;
+        it.msg = `Skipped: the price is $${L.fmt(row.price)} on TCGplayer now, not the $${L.fmt(it.guardPrev)} this change started from. Sync your inventory and look again.`;
+        renderQueue(); persistLog();
+        return;
+      }
+      if (it.keepQty) it.qty = existing;
       // An add puts more on top of what's listed; an edit (from the Inventory tab) sets the exact quantity.
       // 'entry' (from the Add tab) and 'set' (Inventory edits) put the quantity at exactly what you asked for;
       // only old 'add' items from earlier versions stacked on top.
@@ -684,11 +707,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .qhead h3{margin:0;font-size:14px}
 .qhead small{color:var(--mute);font-variant-numeric:tabular-nums}
 .qt{display:flex;align-items:center;gap:8px}
-.iconbtn{display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--mute);cursor:pointer}
-.iconbtn:hover:not(:disabled){color:var(--text);border-color:rgba(255,255,255,.25)}
-.iconbtn:disabled{opacity:.35;cursor:default}
-.iconbtn svg{width:14px;height:14px}
-.iconbtn.busy svg{animation:spin .8s infinite linear}
+.qbtn{display:inline-grid;place-items:center;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--mute);cursor:pointer}
+.qbtn:hover:not(:disabled){color:var(--text);border-color:rgba(255,255,255,.25)}
+.qbtn:disabled{opacity:.35;cursor:default}
+.qbtn svg{width:14px;height:14px}
+.qbtn.busy svg{animation:spin .8s infinite linear}
 .since{padding:0 16px 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:11.5px;color:var(--dim)}
 .since .lnk{background:none;border:0;padding:0;font:inherit;color:var(--mute);cursor:pointer;text-decoration:underline dotted}
 .since .lnk:hover{color:var(--text)}
@@ -790,11 +813,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 `;
   try {
     const sheet = new CSSStyleSheet();
-    sheet.replaceSync(CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '') + (globalThis.TQA_BUY ? TQA_BUY.CSS : ''));
+    sheet.replaceSync(CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '') + (globalThis.TQA_BUY ? TQA_BUY.CSS : '') + (globalThis.TQA_REP ? TQA_REP.CSS : ''));
     root.adoptedStyleSheets = [sheet];
   } catch (e) {
     const st = document.createElement('style');
-    st.textContent = CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '') + (globalThis.TQA_BUY ? TQA_BUY.CSS : '');
+    st.textContent = CSS + (globalThis.TQA_INV ? TQA_INV.CSS : '') + (globalThis.TQA_BUY ? TQA_BUY.CSS : '') + (globalThis.TQA_REP ? TQA_REP.CSS : '');
     root.appendChild(st);
   }
 
@@ -814,6 +837,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <div class="tabs" id="tabs" role="tablist">
         <button type="button" data-tab="add" title="Add cards (Alt+A)">Add</button>
         <button type="button" data-tab="inv" title="Your inventory (Alt+I)">Inventory</button>
+        <button type="button" data-tab="rep" title="Reprice: export, have an assistant review, import, apply (Alt+R)">Reprice</button>
       </div>
       <select id="game" aria-label="Game"></select>
       <div class="setwrap">
@@ -838,9 +862,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       </section>
       <section class="col entry" id="entry"></section>
       <section class="col invview" id="invview"></section>
+      <section class="col repview" id="repview"></section>
       <section class="buyview" id="buyview"></section>
       <section class="col queue">
-        <div class="qhead"><div class="qt"><h3>This session</h3><button type="button" class="iconbtn" id="checkall" title="Check all pending saves with TCGplayer" aria-label="Check all pending saves with TCGplayer"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.07"/><path d="M13.5 2.5v3h-3"/></svg></button><button type="button" class="iconbtn" id="exportcsv" title="Export every price you’ve entered as a CSV file" aria-label="Export prices as CSV"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8M4.8 7 8 10.2 11.2 7M2.5 13.5h11"/></svg></button></div><small id="qtotal"></small></div>
+        <div class="qhead"><div class="qt"><h3>This session</h3><button type="button" class="qbtn" id="checkall" title="Check all pending saves with TCGplayer" aria-label="Check all pending saves with TCGplayer"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.07"/><path d="M13.5 2.5v3h-3"/></svg></button><button type="button" class="qbtn" id="exportcsv" title="Export every price you’ve entered as a CSV file" aria-label="Export prices as CSV"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8M4.8 7 8 10.2 11.2 7M2.5 13.5h11"/></svg></button></div><small id="qtotal"></small></div>
         <div class="since"><span>Since</span><button type="button" class="lnk" id="since" title="Backdate this session to count earlier saves"></button><input type="datetime-local" id="sinceIn" hidden><button type="button" class="mini" id="sinceAuto" hidden title="Go back to starting at the usual hour">Auto</button></div>
         <div class="stats" id="stats"></div>
         <div class="qlist" id="qlist"></div>
@@ -940,6 +965,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       : state.s.dryRun
       ? '<i></i>DRY RUN · nothing is sent'
       : '<i></i>LIVE · saving to TCGplayer';
+    if (typeof rep !== 'undefined' && rep && !arm) rep.render(); // the Reprice tab says whether Apply is a dry run
   }
   function toggleMode() {
     if (!state.s.dryRun) { state.s.dryRun = true; saveSettings(); renderMode(); toast('Dry run: nothing will be sent'); return; }
@@ -1934,6 +1960,8 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       e.preventDefault(); setTab('add');
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyI' && IS_STORE) {
       e.preventDefault(); setTab('inv');
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyR' && IS_STORE) {
+      e.preventDefault(); setTab('rep');
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyB') {
       e.preventDefault(); setTab('buy');
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyS') {
@@ -1963,6 +1991,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   });
   invRef = inv;
   inv.subscribe(() => { paintAllOwn(); reorderOwned(); });
+  // Reprice tab (see reprice.js): export for your AI assistant, import its answer, preview, apply
+  const rep = globalThis.TQA_REP ? globalThis.TQA_REP.create({
+    root, mount: $('repview'), $, L, state, store, esc, img, toast, enqueue, queueListeners, inv, uid,
+    isDry: () => !!state.s.dryRun,
+  }) : null;
   const buy = globalThis.TQA_BUY.create({
     root, mount: $('buyview'), $, L, state, store, esc, img, toast, isStore: IS_STORE,
     catalogSearch: (q) => smartSearch(q), // seller portal: find the card in the portal's own catalog (names or numbers)
@@ -1982,10 +2015,11 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     fitSoon(); // the card panel can only be measured while it's showing
   }
   function showTab(t) {
-    if (t === 'inv') inv.onShow(); else if (t === 'buy') buy.onShow(); else $('q').focus();
+    if (t === 'inv') inv.onShow(); else if (t === 'rep') { if (rep) rep.onShow(); } else if (t === 'buy') buy.onShow(); else $('q').focus();
   }
   function setTab(t) {
-    if (t !== 'add' && t !== 'inv' && t !== 'buy') return;
+    if (t !== 'add' && t !== 'inv' && t !== 'rep' && t !== 'buy') return;
+    if (t === 'rep' && !rep) return;
     if (!IS_STORE && t !== 'buy') { // seller tools live on the seller portal
       window.open('https://store.tcgplayer.com/admin/product/catalog', '_blank', 'noopener');
       return;
@@ -2021,6 +2055,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     syncView();
     syncTab();
     await inv.load();
+    if (rep) await rep.load();
     await buy.load();
     renderResults();
     renderEntry();
@@ -2048,5 +2083,5 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   })();
 
   // handy for debugging from the console
-  window.__tqa = { state, openApp, closeApp, inv, buy, setTab, owned, manageCache, sendToBuyer, myTabId, renderQueue, getTonight: () => tonight };
+  window.__tqa = { state, openApp, closeApp, inv, rep, buy, setTab, owned, manageCache, sendToBuyer, myTabId, renderQueue, getTonight: () => tonight };
 })();

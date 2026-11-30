@@ -106,6 +106,19 @@ Press **Alt+I** (or click Inventory). The first time it reads everything you lis
 - **Bulk**: tick rows, then **Reprice** to a percentage of market or lowest listing (never below your minimum), **Mark prices current**, or **Set qty to 0**. Reprice and removal ask for a second click to confirm.
 - Every change goes through the same save queue as adding cards, and is re-read from TCGplayer to confirm it landed.
 
+## Reprice tab
+
+Press **Alt+R** (or click Reprice, next to Add and Inventory). It is a way to let an AI assistant review your prices and then push the ones you agree with, for sellers who don't have TCGplayer's own CSV import. Three steps on one screen:
+
+1. **Export.** **Download CSV** saves your in-stock listings: SKU, card, set, number, finish, condition, qty, your price, **market**, **lowest listing**, last sold, how old the price is, then a **New price** column (starting equal to your price) and a **Reason** column. **Copy prompt** copies instructions to give the assistant with the file: what each column means, a goal, a floor, a biggest allowed move and a "leave it alone if close" band. The prompt is editable. Choose **All in stock** or **Outdated prices only**, and a **Goal**: Balanced, Sell faster, Protect margin, or **Tiers** (below). Over 700 listings are split into parts so each fits in one chat message.
+2. **Import.** Choose the CSV the assistant gives back, or paste its whole reply (the CSV is picked out of the code block). Only the **SKU** and **New price** (and Reason) columns are read, so the assistant can send back just the rows it changed.
+3. **Review.** Every change is shown with the old and new price, change in dollars and percent, the new price as a share of market, and the assistant's reason, plus totals: how many prices change, the value of those listings before and after, raises vs cuts, priced-vs-market before and after, and the value of your whole inventory before and after. Each row has a checkbox; filters show raises, cuts, rows that need a look, and rows switched off.
+   - Rows are flagged: **Changed since export** (the price on TCGplayer is no longer the one in the file; switched off), **Below your floor** (switched off), **Big move** (over 40%), **Far from market** (over 3x or under a third), **Condition order** (a worse condition priced above a better one).
+   - Rows that aren't in your stock, blank or unreadable prices, and duplicates are skipped and listed.
+4. **Apply.** The button asks for a second click. Changes go through the same verified save queue as everything else, in **price-only** mode: the quantity is re-read right before each save and left exactly as it is, and a price you changed by hand since the export is **never overwritten** (that row is skipped and says so). They go out **one at a time with a short pause** (about one a second) instead of in a burst. In **Dry run** nothing is sent. After a live apply there is an **Undo this batch** button that puts the old prices back (again only where the price is still the one the batch set).
+
+**Tiers goal.** Modeled on how a high-volume Level 4 Magic seller's price sheet looks: cards worth under about $0.30 go at one flat price (your "Never below" amount) and ignore the lowest listing; $0.30 to $1 is about 40-65% of market; $1 to $4 about 70-75%; $4 and up about 85-95%. The price is anchored to market, and the lowest listing is only a sanity check, so you aren't dragged down by outliers or a race to the bottom. It is a starting point to edit, and the first pass can move a lot of prices (raise "Biggest single move" or apply in stages).
+
 ## Buyer mode
 
 Open `www.tcgplayer.com` on **any page** (the home page is fine), press **Alt+Q**, and search for any card right in the overlay. You never need to browse TCGplayer's product pages one by one: pick a card, compare, pick the next. If you happen to be on a card's page, it opens straight to that card. (The extension stays off cart, checkout, account and login pages.)
@@ -126,7 +139,7 @@ Open `www.tcgplayer.com` on **any page** (the home page is fine), press **Alt+Q*
 | --- | --- |
 | `Alt+Q` | Open / close |
 | `Alt+S` / `Alt+B` | Seller mode / Buyer mode |
-| `Alt+A` / `Alt+I` | Add tab / Inventory tab (seller) |
+| `Alt+A` / `Alt+I` / `Alt+R` | Add tab / Inventory tab / Reprice tab (seller) |
 | `Alt+G` | Grid / list view (Add tab) |
 | `Alt+←` `Alt+→` | Switch finish (Holofoil / Reverse Holofoil / Normal) |
 | `Alt+1` … `Alt+5` | Condition NM / LP / MP / HP / DMG |
@@ -144,7 +157,7 @@ Click the pill twice to go **LIVE**. Do one test change first and check it in th
 
 ## Good to know
 
-- This is an **unofficial** tool and is not affiliated with or endorsed by TCGplayer. Use it with your own seller account, at your own risk, and check TCGplayer's terms of service for automation before relying on it.
+- This is an **unofficial** tool and is not affiliated with or endorsed by TCGplayer. Use it with your own seller account, at your own risk, and check TCGplayer's terms of service for automation before relying on it. TCGplayer's Terms of Service say you agree not to "crawl, scrape or spider" its websites without permission, its API terms single out scripts and browser add-ons that collect pricing, and bulk CSV import is an official feature reserved for Level 4 sellers. The Reprice tab saves one listing at a time the way the seller portal does, but whether TCGplayer is comfortable with that is its call, not this tool's. Ask TCGplayer Seller Support if you need to be sure.
 - Saving from the Add tab and editing in the Inventory tab both **set** the exact quantity and price for that condition and finish (nothing stacks on top of what's already there). "Added tonight" counts how much the quantity went up.
 - This uses TCGplayer's internal endpoints (the same ones its own pages use). They are undocumented, so a TCGplayer update could break it. Buyer mode makes a handful of small requests when you open a card (one per type and condition, plus pages of listings).
 - The extension also runs on `www.tcgplayer.com` (except cart, checkout, account, login and orders pages), so your browser may ask you to approve that extra access when you reload it.
