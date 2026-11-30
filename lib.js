@@ -491,6 +491,30 @@
     return m;
   }
 
+  /** Seller level limits (TCGplayer help: "How do seller levels work?"). items counts every copy. */
+  const LEVELS = {
+    1: { items: 100, value: 1000, maxPrice: 500, next: 'two delivered orders and 80% feedback' },
+    2: { items: 500, value: 5000, maxPrice: 1000, next: '11 delivered orders and 85% feedback' },
+    3: { items: 50000, value: 100000, maxPrice: 20000, next: '51 delivered orders and 90% feedback' },
+    4: { items: Infinity, value: Infinity, maxPrice: Infinity, next: '' },
+  };
+
+  /**
+   * What one order nets you (US marketplace seller, Level 1-4). subtotal = card total from one seller.
+   * Shipping: TCGplayer charges at least $1.49 under $5 from one seller; from $5 up it is your own small-item rate.
+   * Fees (TCGplayer Fees page): commission 10.75% of the subtotal, plus 2.5% of (items + shipping) + $0.30 per order.
+   * Postage is yours: an untracked letter under $49.99, tracked from $49.99. Sales tax is ignored.
+   */
+  function orderNet(subtotal, o) {
+    const x = Object.assign({ shipRate: 0.99, postage: 0.84, postageTracked: 4.29, minShip: 1.49 }, o || {});
+    const s = Math.max(0, Number(subtotal) || 0);
+    const ship = s < 5 ? Math.max(x.minShip, x.shipRate) : x.shipRate;
+    const commission = 0.1075 * s;
+    const txn = 0.025 * (s + ship) + 0.3;
+    const postage = s >= 49.99 ? x.postageTracked : x.postage;
+    return { subtotal: s, ship, revenue: s + ship, commission, txn, postage, net: s + ship - commission - txn - postage };
+  }
+
   /** The instructions that go with the CSV when you give it to your assistant. */
   function repPrompt(o) {
     const x = Object.assign({ goal: 'balanced', floor: 0.25, maxMove: 25, noise: 3, outdated: 30 }, o || {});
@@ -498,12 +522,11 @@
       balanced: 'Keep my cards selling at a steady pace without leaving money on the table. Aim for about Market. Go a cent or two under the Lowest listing only when that still lands at or above 95% of Market.',
       faster: 'Sell faster. Price at or just under the Lowest listing, but not below 90% of Market and never below the floor. Cards that already sit at or under the Lowest listing can stay.',
       margin: 'Protect margin. Hold prices at or slightly above Market (up to about 105%) for cards whose Last sold is at or above Market, and do not undercut. Lower a price only when it sits well above Market and the card is not moving.',
-      tiers: `Use market-based tiers, the way a high-volume seller prices. Pick the tier from the row's own Market price:
-- Under about $0.30 (bulk): one flat price, equal to the floor below. Ignore the Lowest listing here. It is usually a cent or two, chasing it only gives money away, and a few cents barely changes what a buyer pays once shipping is added.
-- $0.30 to $1: about 40-65% of Market, rising with Market, never under the floor.
-- $1 to $4: about 70-75% of Market.
-- $4 and up: about 85-95% of Market. The pricier the card, the smaller the discount.
-Anchor on Market, not on the Lowest listing. Use Lowest only as a check: if a price would sit more than about 15% above a Lowest that is itself at least 60% of Market, move it down toward Lowest plus 5%. Outside the bulk tier, never go under 60% of Market.`,
+      tiers: `Price to win whole carts, not just the top of the list. Many buyers use TCGplayer's cart optimizer, which rebuilds a cart from as few sellers as it can, because shipping is charged per seller ($1.49 on anything under $5 from one seller, my own lower rate from $5 up). On cheap cards shipping dwarfs a few cents of price, so a seller who can fill much of a cart wins even when not the lowest. On pricier cards the list order (price plus shipping) still matters. Pick the tier from the row's own Market price:
+- Under about $0.30 (bulk): one flat price, equal to the floor below. Do not chase the Lowest listing here; it is usually a cent or two.
+- $0.30 to $1: at the Lowest listing, or up to 10% above it. If Lowest is blank or under 50% of Market, use 55% of Market. Never under the floor and never above 75% of Market.
+- $1 and up: at the Lowest listing, or up to 5% above it. If Lowest is blank, use 72% of Market under $4 and 88% of Market from $4. Never under 60% of Market and never above 95% of Market.
+Ignore a Lowest that is an obvious outlier (far under that row's Market). If a price is already inside its band, leave it: do not re-undercut by pennies.`,
     };
     return `I sell trading card singles on TCGplayer and want to reprice my own listings. The attached CSV is my current in-stock inventory, exported from my seller portal. Please set a new price for each row that needs one.
 
@@ -569,7 +592,7 @@ Return the CSV in a single code block, with the same header row and the same SKU
 
   const fmt = (n) => (typeof n === 'number' && isFinite(n) ? n.toFixed(2) : '—');
 
-  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, tonightStart, tonightMaps, splitOwn, deltaPct, refPrice, invRows, invQuery, invStats, repriceTo, undercut, csvCell, parseCsv, parsePrice, repExport, repParse, repDiff, repMetrics, repPrompt, REP_HEAD, SORTS, COND_RANK, COND_SHORT, condRank, printRank, normListing, sortListings, fmt };
+  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, tonightStart, tonightMaps, splitOwn, deltaPct, refPrice, invRows, invQuery, invStats, repriceTo, undercut, csvCell, parseCsv, parsePrice, repExport, repParse, repDiff, repMetrics, repPrompt, REP_HEAD, LEVELS, orderNet, SORTS, COND_RANK, COND_SHORT, condRank, printRank, normListing, sortListings, fmt };
   root.TQA_LIB = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

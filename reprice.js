@@ -77,13 +77,19 @@
 .rp-empty{color:var(--dim);text-align:center;padding:22px 10px;font-size:13px}
 .rp-link{background:none;border:0;padding:0;font:inherit;color:var(--acc2);cursor:pointer;text-decoration:underline dotted}
 .rp-chips{display:flex;gap:6px;flex-wrap:wrap}
+.rp-tbl{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+.rp-tbl th{font-size:10.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--dim);text-align:right;padding:4px 10px;border-bottom:1px solid var(--line);font-weight:600}
+.rp-tbl td{text-align:right;padding:5px 10px;border-bottom:1px solid rgba(255,255,255,.04);color:var(--mute)}
+.rp-tbl th:first-child,.rp-tbl td:first-child{text-align:left}
+.rp-tbl td.net{color:var(--text);font-weight:800}
+.rp-tbl tr.flip td{border-top:1px solid rgba(255,180,84,.5)}
 `;
 
   function create(ctx) {
     const { L, state, store, esc, img, toast, mount, inv } = ctx;
     const PER_FILE = 700; // rows per exported file, so each one fits comfortably in one chat message
     const S = {
-      opts: { goal: 'balanced', scope: 'all', floor: 0.1, maxMove: 25, noise: 3, part: 1 },
+      opts: { goal: 'balanced', scope: 'all', floor: 0.1, maxMove: 25, noise: 3, part: 1, level: 0, shipRate: 0.99, postage: 0.84, postageTracked: 4.29 },
       prompt: '', promptEdited: false,
       text: '', name: '', parsed: null, diff: null, ov: new Map(), // ov: sku -> true/false (rows you switched on or off)
       filter: 'all', sort: 'impact', shown: 100, armed: null,
@@ -98,12 +104,14 @@
           <div class="rp-h"><span class="rp-n">1</span><b>Export for your AI assistant</b><small>your in-stock listings with market, lowest and last-sold prices</small></div>
           <div class="rp-grid">
             <label>Listings<select id="rp-scope"><option value="all">All in stock</option><option value="old">Outdated prices only</option></select></label>
-            <label>Goal<select id="rp-goal"><option value="balanced">Balanced</option><option value="faster">Sell faster</option><option value="margin">Protect margin</option><option value="tiers">Tiers: bulk floor + % of market</option></select></label>
+            <label>Goal<select id="rp-goal"><option value="balanced">Balanced</option><option value="faster">Sell faster</option><option value="margin">Protect margin</option><option value="tiers">Wide net (cart optimizer)</option></select></label>
             <label>Never below $<input id="rp-floor" inputmode="decimal"></label>
             <label>Biggest single move %<input id="rp-max" inputmode="numeric"></label>
             <label>Leave alone within %<input id="rp-noise" inputmode="numeric"></label>
+            <label>Seller level<select id="rp-level"><option value="0">Not set</option><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="4">Level 4</option></select></label>
             <label id="rp-partwrap" hidden>File part<select id="rp-part"></select></label>
           </div>
+          <div id="rp-cap" class="rp-hint"></div>
           <div class="rp-row">
             <button type="button" class="mini go" id="rp-dl">Download CSV</button>
             <button type="button" class="mini" id="rp-copy">Copy prompt</button>
@@ -114,6 +122,18 @@
           <details><summary>See or edit the prompt</summary>
             <textarea id="rp-prompt" rows="16" spellcheck="false" aria-label="Prompt for your assistant"></textarea>
             <div class="rp-row" style="margin-top:8px"><button type="button" class="mini" id="rp-preset">Reset to the standard prompt</button></div>
+          </details>
+        </section>
+
+        <section class="rp-card" id="rp-math">
+          <details><summary>Order math: what one order nets after fees</summary>
+            <div class="rp-grid" style="margin:10px 0">
+              <label>Your shipping on orders of $5+<input id="rp-m-ship" inputmode="decimal"></label>
+              <label>Postage, untracked (under $49.99)<input id="rp-m-post" inputmode="decimal"></label>
+              <label>Postage, tracked ($49.99+)<input id="rp-m-track" inputmode="decimal"></label>
+            </div>
+            <div style="overflow:auto"><table class="rp-tbl" id="rp-mt"></table></div>
+            <div class="rp-hint" id="rp-mnote" style="margin-top:8px"></div>
           </details>
         </section>
 
@@ -181,17 +201,44 @@
     function syncControls() {
       $q('#rp-scope').value = S.opts.scope; $q('#rp-goal').value = S.opts.goal;
       $q('#rp-floor').value = Number(S.opts.floor).toFixed(2); $q('#rp-max').value = S.opts.maxMove; $q('#rp-noise').value = S.opts.noise;
+      $q('#rp-level').value = String(S.opts.level || 0);
+      $q('#rp-m-ship').value = Number(S.opts.shipRate).toFixed(2); $q('#rp-m-post').value = Number(S.opts.postage).toFixed(2); $q('#rp-m-track').value = Number(S.opts.postageTracked).toFixed(2);
       if (!S.promptEdited) S.prompt = buildPrompt();
       $q('#rp-prompt').value = S.prompt;
+    }
+    /* ---------------------------------------------------------------- level limits and order math */
+    function renderCap() {
+      const el = $q('#rp-cap'), lv = Number(S.opts.level) || 0;
+      if (!lv) { el.textContent = 'Set your seller level to see how much room you have: every copy counts toward the item limit.'; return; }
+      const lim = L.LEVELS[lv], rows = rowsAll();
+      const items = rows.reduce((n, r) => n + r.qty, 0), val = rows.reduce((n, r) => n + r.qty * (Number(r.price) || 0), 0);
+      if (lv === 4) { el.innerHTML = `Level 4: no item limit. You list ${items.toLocaleString()} cards worth ${money(val)}.`; return; }
+      const hot = items >= lim.items * 0.9 || val >= lim.value * 0.9;
+      let t = `Listed: <b class="${hot ? 'rp-warn' : ''}">${items.toLocaleString()} of ${lim.items.toLocaleString()} items</b> (each copy counts) · ${money(val)} of ${money(lim.value)}. Next level: ${lim.next}.`;
+      if (lv <= 2 && S.opts.goal === 'tiers') t += ` A bulk card nets only a few cents after fees but uses a whole slot, so the wide net really opens at Level 3 (${L.LEVELS[3].items.toLocaleString()} items). Until then, spend slots on cards worth about $0.50 or more.`;
+      el.innerHTML = t;
+    }
+    function renderMath() {
+      const o = { shipRate: S.opts.shipRate, postage: S.opts.postage, postageTracked: S.opts.postageTracked };
+      const rows = [0.05, 1, 2.5, 4.99, 5, 10, 20, 49.99, 100];
+      const label = { 0.05: '$0.05 (one bulk card)', 4.99: '$4.99', 5: '$5.00 (shipping drops)', 49.99: '$49.99 (tracking)' };
+      const body = rows.map((s) => {
+        const r = L.orderNet(s, o);
+        return `<tr class="${s === 5 ? 'flip' : ''}"><td>${label[s] || money(s)}</td><td>${money(r.ship)}</td><td>${money(r.commission + r.txn)}</td><td>${money(r.postage)}</td><td class="net">${money(r.net)}</td></tr>`;
+      }).join('');
+      $q('#rp-mt').innerHTML = `<tr><th>Cards total</th><th>Buyer pays shipping</th><th>TCGplayer fees</th><th>Your postage</th><th>You net</th></tr>${body}`;
+      const under = L.orderNet(4.99, o).net, over = L.orderNet(5, o).net;
+      $q('#rp-mnote').textContent = `Fees: 10.75% of the card total, plus 2.5% of cards + shipping, plus $0.30 per order. Under $5 the buyer always pays at least $1.49 shipping; from $5 it is your own rate, so the order that just reaches $5 nets about ${money(under - over)} less than one just under it. Each extra card adds about 87% of its price. TCGplayer's postage examples are for one card; heavier orders cost more, so put in your real figure. Sales tax is ignored.`;
     }
     const GOAL_NOTES = {
       balanced: '',
       faster: '',
       margin: '',
-      tiers: 'Bulk cards (market under about $0.30) get one flat price: your “Never below” amount. Everything else is a share of market that grows with the card’s value, not a chase of the lowest listing. The first pass can move prices a lot, so raise “Biggest single move” or apply in stages.',
+      tiers: 'Built for the cart optimizer: bulk cards (market under about $0.30) get one flat price, your “Never below” amount; cards worth more sit at the lowest listing or a few percent above it, within limits set from market. The first pass can move prices a lot, so raise “Biggest single move” or apply in stages.',
     };
     function render1() {
       $q('#rp-goalnote').textContent = GOAL_NOTES[S.opts.goal] || '';
+      renderCap(); renderMath();
       const rows = rowsAll(), sc = scoped(), n = parts();
       const oldN = rows.filter((r) => inv.isOld(r.sku)).length;
       $q('#rp-scope').options[0].textContent = `All in stock (${rows.length})`;
@@ -493,6 +540,9 @@
     $q('#rp-floor').addEventListener('change', (e) => { S.opts.floor = num(e.target.value, 0.01, 10000, 0.1); e.target.value = S.opts.floor.toFixed(2); optChanged(); });
     $q('#rp-max').addEventListener('change', (e) => { S.opts.maxMove = Math.round(num(e.target.value, 1, 300, 25)); e.target.value = S.opts.maxMove; optChanged(); });
     $q('#rp-noise').addEventListener('change', (e) => { S.opts.noise = Math.round(num(e.target.value, 0, 50, 3)); e.target.value = S.opts.noise; optChanged(); });
+    $q('#rp-level').addEventListener('change', (e) => { S.opts.level = Number(e.target.value) || 0; save(); renderCap(); });
+    const moneyOpt = (id, key, dflt) => $q(id).addEventListener('change', (e) => { S.opts[key] = num(e.target.value, 0, 100, dflt); e.target.value = S.opts[key].toFixed(2); save(); renderMath(); });
+    moneyOpt('#rp-m-ship', 'shipRate', 0.99); moneyOpt('#rp-m-post', 'postage', 0.84); moneyOpt('#rp-m-track', 'postageTracked', 4.29);
     $q('#rp-part').addEventListener('change', (e) => { S.opts.part = Number(e.target.value) || 1; save(); render1(); });
     $q('#rp-prompt').addEventListener('input', (e) => { S.prompt = e.target.value; S.promptEdited = true; save(); });
     $q('#rp-preset').addEventListener('click', () => { S.promptEdited = false; S.prompt = buildPrompt(); $q('#rp-prompt').value = S.prompt; save(); toast('Prompt reset'); });
