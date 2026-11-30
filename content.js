@@ -750,6 +750,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .hp.tn{border-color:rgba(61,220,151,.5);background:rgba(61,220,151,.1)}
 .chip small .hv{color:var(--acc2)}
 .chip.have-it{box-shadow:inset 0 -2px 0 var(--acc2)}
+.chip.inv::after{content:'⚠';position:absolute;right:-7px;bottom:-9px;z-index:1;width:19px;height:19px;border-radius:50%;display:grid;place-items:center;background:var(--warn);color:#1a1205;font-size:11px;font-weight:800;box-shadow:0 2px 8px rgba(0,0,0,.5)}
+.invwarn{margin-top:12px;padding:9px 12px;border-radius:11px;background:rgba(255,180,84,.12);border:1px solid rgba(255,180,84,.45);color:var(--warn);font-size:13px;line-height:1.4;display:flex;gap:9px;align-items:flex-start}
+.invwarn .ic{flex:none;font-weight:800}
+.invwarn b{color:#ffd9a3}
 .op.tn{background:rgba(61,220,151,.18);color:#6ff0b6;box-shadow:inset 0 0 0 1px rgba(61,220,151,.45)}
 .banner{border-radius:12px;padding:11px 13px;margin:0 0 14px;display:flex;flex-direction:column;gap:3px}
 .banner b{font-size:14px}
@@ -1380,7 +1384,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       ? `<div class="lbl"><span>Condition</span><span>Alt + 1–5</span></div><div class="chips">${L.CONDS.map(([code, full], i) => {
           const r = s.rows.find((x) => x.finish === s.finish && x.cond === code);
           const have = r && r.qty > 0 ? r.qty : 0;
-          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}${have ? ' have-it' : ''}" data-cond="${code}" title="${full}${have ? ' · you list ×' + have : ''}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark([r]) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}${have ? ` · <b class="hv">×${have}</b>` : ''}</small></div>`;
+          // ⚠ when a better grade is priced under a worse grade's cheapest listing: the price you're entering, or what you list now
+          const chipPrice = code === s.cond ? parseFloat(s.price) : have ? r.price : 0;
+          const bad = r && inversions(s.finish, code, chipPrice);
+          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}${have ? ' have-it' : ''}${bad && bad.length ? ' inv' : ''}" data-cond="${code}" title="${full}${have ? ' · you list ×' + have : ''}${bad && bad.length ? ' · priced below the lowest ' + bad.map((b) => b.cond).join(' / ') : ''}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark([r]) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}${have ? ` · <b class="hv">×${have}</b>` : ''}</small></div>`;
         }).join('')}</div>`
       : '';
     el.innerHTML = `${ownBannerHTML(s.rows)}${head.replace('%OWN%', '')}
@@ -1398,14 +1405,45 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
         <span class="pill${s.priceSrc === 'last' ? ' on' : ''}" data-src="last" data-set="${row.last ?? ''}">Last sold <b>$${L.fmt(row.last)}</b></span>
       </div>
       <div class="qhint" id="qhint"></div>
+      <div class="invwarn" id="invwarn" hidden></div>
       <div class="warnline" id="warn"></div>
       <button class="add" id="addbtn" type="button">Save quantity &amp; price<kbd>Enter</kbd></button>
       <div class="keys"><span><kbd>Tab</kbd> qty ↔ price</span><span><kbd>Alt+M</kbd> market</span><span><kbd>Alt+L</kbd> lowest</span><span><kbd>Esc</kbd> back to search</span></div>`;
     updateQtyHint();
+    updateInversion();
     if (focusId) {
       const f = $(focusId);
       if (f) { f.focus(); f.select(); }
     }
+  }
+
+  /** Worse grades (same finish) whose cheapest listing is above `price`: a better condition shouldn't cost less than that. */
+  function inversions(finish, cond, price) {
+    const s = state.sel;
+    if (!s || !s.rows || !(price > 0)) return [];
+    const order = L.CONDS.map((c) => c[0]);
+    const at = order.indexOf(cond);
+    if (at < 0) return [];
+    return s.rows
+      .filter((r) => r.finish === finish && order.indexOf(r.cond) > at && r.low > 0 && price < r.low - 0.004)
+      .sort((a, b) => order.indexOf(a.cond) - order.indexOf(b.cond))
+      .map((r) => ({ cond: r.cond, name: (L.CONDS.find((c) => c[0] === r.cond) || [])[1] || r.cond, low: r.low }));
+  }
+  /** The alert under the price box (and the ⚠ on the condition chip) follows the price as you type or scroll it. */
+  function updateInversion() {
+    const s = state.sel;
+    if (!s || s.loading || s.error) return;
+    const box = $('invwarn'); if (!box) return;
+    const price = parseFloat(s.price);
+    const bad = inversions(s.finish, s.cond, price);
+    box.hidden = !bad.length;
+    if (bad.length) {
+      // name the grade right under this one, then how many more are also above the price
+      const list = `${esc(bad[0].name)} (<b>$${L.fmt(bad[0].low)}</b>)${bad.length > 1 ? ` and ${bad.length - 1} lower grade${bad.length > 2 ? 's' : ''}` : ''}`;
+      box.innerHTML = `<span class="ic">⚠</span><span><b>$${price.toFixed(2)}</b> is below the lowest ${list}. A better condition usually costs at least as much as the grade under it.</span>`;
+    } else box.innerHTML = '';
+    const chip = $('entry').querySelector(`.chip[data-cond="${s.cond}"]`);
+    if (chip) chip.classList.toggle('inv', bad.length > 0);
   }
 
   /** "+1" / "-1" in the quantity box means one more / one fewer than you list now; otherwise it's the exact quantity. */
@@ -1667,7 +1705,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       e.target.value = s.qty;
       updateQtyHint();
     }
-    if (e.target.id === 'price') { s.price = e.target.value; s.priceSrc = 'manual'; s.outlierOK = false; warn(''); }
+    if (e.target.id === 'price') { s.price = e.target.value; s.priceSrc = 'manual'; s.outlierOK = false; warn(''); updateInversion(); }
   });
   // Hover the qty or price box and use the mouse wheel: up = more, down = less. Qty steps 1; price steps 1¢ (Shift: 10¢).
   let wheelAcc = 0, wheelT;

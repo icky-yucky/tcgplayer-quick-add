@@ -68,6 +68,10 @@ The **Market / Lowest / Last sold** bubbles show the amounts for the condition a
 
 Note that TCGplayer's "Lowest" for a condition is the cheapest listing by **price + shipping**, so it can differ from the cheapest price alone.
 
+### Price below a worse grade (⚠)
+
+If the price you're entering for a condition is **below the lowest listing of a worse grade** of the same finish (say Near Mint at $1.00 while the cheapest Lightly Played is $1.20), an amber **⚠** appears on that condition's chip and a note under the price box names the grade it undercuts. It follows the price as you type or scroll it. Conditions you already list get the ⚠ too when their current price is under a worse grade's lowest. It's a heads-up only; nothing is blocked.
+
 ### Mouse wheel on the numbers
 
 Hover the **Qty** or **price** box and scroll: up is more, down is less. Quantity steps by 1, price by 1¢ (hold **Shift** for 10¢). In the Inventory table the wheel only works on the cell you've clicked into (so scrolling the table can never change a price by accident), and it saves a moment after you stop; odd prices still ask you to confirm.
