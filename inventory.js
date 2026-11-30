@@ -500,7 +500,7 @@ button.op.old:hover{filter:brightness(1.12)}
       const changes = [];
       for (const sku of S.selected) {
         const r = S.bySku.get(sku); if (!r) continue;
-        const p = L.repriceTo(r, base, pct, state.s.minPrice);
+        const p = L.repriceTo(r, base, pct, state.s.minPrice, state.s.shaveCent);
         if (p != null && Math.abs(p - (r.price || 0)) >= 0.01) changes.push([r, p]);
       }
       if (!changes.length) { toast('Nothing to change: prices already match, or there is no market data.'); return; }

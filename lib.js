@@ -179,8 +179,19 @@
     const pick = s.priceSource === 'lowest' ? [row.low, row.market] : [row.market, row.low];
     const base = pick.find((v) => typeof v === 'number' && v > 0);
     if (!base) return '';
-    const p = Math.max((base * (Number(s.priceMult) || 100)) / 100, Number(s.minPrice) || 0.01);
-    return p.toFixed(2);
+    return undercut(base, Number(s.priceMult) || 100, Number(s.minPrice) || 0.01, !!s.shaveCent).toFixed(2);
+  }
+
+  /**
+   * base * pct%, in whole cents, never below `min` or 1 cent. With `shave` on and pct under 100: if the percent
+   * leaves the price exactly where it started (cheap cards, e.g. 98% of $0.19 is still $0.19), go 1 cent lower instead,
+   * unless it is already 1 cent.
+   */
+  function undercut(base, pct, min, shave) {
+    const b = Math.round(base * 100);
+    let c = Math.round((b * pct) / 100);
+    if (shave && pct < 100 && c >= b) c = b - 1;
+    return Math.max(c, Math.round((min || 0.01) * 100), 1) / 100;
   }
 
   /** Tiny badge for a finish: "Reverse Holofoil" -> {code:'R', kind:'r'}; sorted N, H, R by `rank`. */
@@ -290,10 +301,10 @@
   }
 
   /** New price for a row: a % of market (or lowest), never below `min`. null if there is nothing to base it on. */
-  function repriceTo(row, mode, pct, min) {
+  function repriceTo(row, mode, pct, min, shave) {
     const base = mode === 'lowest' ? (row.low > 0 ? row.low : row.market) : row.market > 0 ? row.market : row.low;
     if (!(base > 0)) return null;
-    return +Math.max((base * pct) / 100, min || 0.01).toFixed(2);
+    return undercut(base, pct, min || 0.01, !!shave);
   }
 
   /* ---- buyer helpers: TCGplayer marketplace listings ---- */
@@ -330,7 +341,7 @@
 
   const fmt = (n) => (typeof n === 'number' && isFinite(n) ? n.toFixed(2) : '—');
 
-  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, tonightStart, tonightMaps, splitOwn, deltaPct, refPrice, invRows, invQuery, invStats, repriceTo, SORTS, COND_RANK, COND_SHORT, condRank, printRank, normListing, sortListings, fmt };
+  const api = { CONDS, splitCond, param, extractArray, parseManage, buildPayload, numKey, naturalCompare, sortByNumber, rankPool, defaultPrice, finishBadge, tonightStart, tonightMaps, splitOwn, deltaPct, refPrice, invRows, invQuery, invStats, repriceTo, undercut, SORTS, COND_RANK, COND_SHORT, condRank, printRank, normListing, sortListings, fmt };
   root.TQA_LIB = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

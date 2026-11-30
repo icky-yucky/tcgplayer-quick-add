@@ -73,7 +73,7 @@ Open `www.tcgplayer.com` on **any page** (the home page is fine), press **Alt+Q*
 | `Tab` | Qty ↔ price |
 | `Esc` | Back to search, then close |
 
-The gear icon sets your pricing rule (percent of market or lowest, minimum price, default condition), when "tonight" starts, after how many days a price is outdated, and when your current prices were set.
+The gear icon sets your pricing rule (percent of market or lowest, minimum price, default condition), an optional **"If the % changes nothing, take 1¢ off"** (so on cheap cards 98% of $0.19, which is still $0.19, becomes $0.18; it never goes below $0.01 and only applies when the percent is under 100), when "tonight" starts, after how many days a price is outdated, and when your current prices were set.
 If a price is more than 3x away from market you are asked to press Enter a second time.
 
 ## Dry run vs Live

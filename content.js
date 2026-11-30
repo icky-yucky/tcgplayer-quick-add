@@ -34,6 +34,7 @@
     priceSource: 'market', // market | lowest | none
     priceMult: 100,
     minPrice: 0.01,
+    shaveCent: false, // if the % leaves the price unchanged, take 1 cent off (never below 1 cent)
     defaultCond: 'NM',
     view: 'grid', // grid | list
     tab: 'add', // add | inv | buy
@@ -549,6 +550,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       <div class="row">Start price from<select id="ps"><option value="market">Market price</option><option value="lowest">Lowest listing</option><option value="none">Blank</option></select></div>
       <div class="row">Percent of that<input id="pm" inputmode="numeric"></div>
       <div class="row">Never below $<input id="pmin" inputmode="decimal"></div>
+      <div class="row" style="cursor:pointer" title="e.g. 98% of $0.19 is still $0.19, so this makes it $0.18. Never goes below $0.01. Only applies when the percent is under 100."><label for="sc" style="cursor:pointer;flex:1">If the % changes nothing, take 1¢ off</label><input id="sc" type="checkbox" style="width:auto;accent-color:#8b7cff"></div>
       <div class="row">"Tonight" starts at (hour)<input id="nh" inputmode="numeric"></div>
       <div class="row">Price is outdated after (days)<input id="od" inputmode="numeric"></div>
       <div class="row">Current prices were set on<input id="pb" type="date" style="width:128px"></div>
@@ -1143,12 +1145,13 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
   $('gear').addEventListener('click', () => {
     const el = $('settings');
     el.hidden = !el.hidden;
-    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('nh').value = state.s.nightHour;
+    $('ps').value = state.s.priceSource; $('pm').value = state.s.priceMult; $('pmin').value = state.s.minPrice; $('dc').value = state.s.defaultCond; $('nh').value = state.s.nightHour; $('sc').checked = !!state.s.shaveCent;
     $('od').value = state.s.outdatedDays;
     const pad = (n) => String(n).padStart(2, '0');
     const bd = state.s.priceBaseline ? new Date(state.s.priceBaseline) : null;
     $('pb').value = bd ? `${bd.getFullYear()}-${pad(bd.getMonth() + 1)}-${pad(bd.getDate())}` : '';
   });
+  $('sc').addEventListener('change', (e) => { state.s.shaveCent = e.target.checked; saveSettings(); });
   $('od').addEventListener('change', (e) => {
     const d = parseInt(e.target.value, 10);
     state.s.outdatedDays = d > 0 && d <= 3650 ? d : 30;
