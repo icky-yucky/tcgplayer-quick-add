@@ -42,6 +42,10 @@ Items still being confirmed count toward "Tonight", so a card isn't entered twic
 
 Every card in the search results carries a line like **you list H NM ×2 · LP ×1** (a letter for the printing when a card has more than one). Opening a card shows a **You list now** box with a pill for each condition and printing you have (**NM ×2 $3.00**); click one to jump to it. The printing chips show **×3 listed** and the condition chips show **· ×2**, and a card you don't list says so.
 
+### The card panel fits your window
+
+The middle panel (card art, finish and condition chips, quantity, price, the save button) scales itself down just enough to fit the window, so you don't scroll. On a tall window it stays full size; on a short one it shrinks (down to about 60%, after which it scrolls instead so the text stays readable). It re-fits when you resize the window or when a banner or hint adds a line.
+
 ### Back to a card you just saved
 
 Click any item in the **This session** list (right side, in both the Add and Inventory tabs) to open that card again on the seller side, on the same condition and finish, showing what's listed now. Handy for fixing a quantity or price. (The Retry and Recheck buttons still do their own thing.)
@@ -67,10 +71,6 @@ When you search, cards you already list jump to the top (with a quiet "you list 
 The **Market / Lowest / Last sold** bubbles show the amounts for the condition and finish you've selected (the small label next to them says which), and the bubble you last used is outlined. The price box follows you: pick **Lowest** for Near Mint Reverse Holofoil, switch to Moderately Played, and the box becomes that condition's lowest. Only a price you typed (or nudged with the wheel) stays put. Each condition has its own numbers; for example one card's Near Mint Reverse Holofoil can have a lowest of $0.04 while its Moderately Played is $0.15.
 
 Note that TCGplayer's "Lowest" for a condition is the cheapest listing by **price + shipping**, so it can differ from the cheapest price alone.
-
-### Price below a worse grade (⚠)
-
-If the price you're entering for a condition is **below the lowest listing of a worse grade** of the same finish (say Near Mint at $1.00 while the cheapest Lightly Played is $1.20), an amber **⚠** appears on that condition's chip and a note under the price box names the grade it undercuts. It follows the price as you type or scroll it. Conditions you already list get the ⚠ too when their current price is under a worse grade's lowest. It's a heads-up only; nothing is blocked.
 
 ### Mouse wheel on the numbers
 
@@ -101,6 +101,7 @@ Press **Alt+I** (or click Inventory). The first time it reads everything you lis
 Open `www.tcgplayer.com` on **any page** (the home page is fine), press **Alt+Q**, and search for any card right in the overlay. You never need to browse TCGplayer's product pages one by one: pick a card, compare, pick the next. If you happen to be on a card's page, it opens straight to that card. (The extension stays off cart, checkout, account and login pages.)
 
 - **Cheapest by type and condition**: a grid with a row per printing (Normal, Holofoil, Reverse Holofoil…) and a column per condition, each cell showing the cheapest price + shipping and how many listings exist. The overall cheapest is starred, the cheapest in each condition is green. **Click a cell** to see just those listings (click again to clear). That is the "cheapest Near Mint Reverse Holo" answer in one click.
+- **Yellow glow = priced under the grade below.** A listing glows yellow on its right edge (the green star is on the left) when it costs less than the **cheapest listing of the condition under it** for the same type, for example a Near Mint at 3¢ when the cheapest Lightly Played is 8¢. The count shows above the list, and a cell in the grid glows when its cheapest is under the cheapest of the next worse condition. It uses the same price as the grid (price + shipping, or price only on a price-only sort) and follows your filters.
 - **Back and forward**: the **‹ ›** buttons next to the search box (or your mouse's back and forward buttons) step through the cards you've opened, restoring the filters and sort you had on each.
 - **Price only**: when the sort is **Price only** (low to high or high to low), the grid above shows each cell's cheapest price **without shipping**, and the highlighted cheapest follows it. On any other sort it's price + shipping, as before.
 - **Filters**: type and condition chips (with counts, pick several), language, Direct only, Gold Star only, minimum quantity.

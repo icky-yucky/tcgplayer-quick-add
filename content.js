@@ -639,6 +639,7 @@ input.txt::placeholder{color:var(--dim)}
 .hint{padding:9px 16px;border-top:1px solid var(--line);color:var(--dim);font-size:12px;display:flex;gap:14px;flex-wrap:wrap}
 kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:rgba(255,255,255,.06);border:1px solid var(--line);padding:1px 6px;border-radius:6px}
 .entry{padding:18px;overflow:auto}
+.entry .fit{transform-origin:top left}
 .head{display:flex;gap:16px}
 .art{width:150px;flex:none;border-radius:10px;overflow:hidden;background:#171b26;aspect-ratio:5/7;box-shadow:0 14px 40px rgba(0,0,0,.5)}
 .art img{width:100%;height:100%;object-fit:cover;display:block}
@@ -750,10 +751,6 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
 .hp.tn{border-color:rgba(61,220,151,.5);background:rgba(61,220,151,.1)}
 .chip small .hv{color:var(--acc2)}
 .chip.have-it{box-shadow:inset 0 -2px 0 var(--acc2)}
-.chip.inv::after{content:'⚠';position:absolute;right:-7px;bottom:-9px;z-index:1;width:19px;height:19px;border-radius:50%;display:grid;place-items:center;background:var(--warn);color:#1a1205;font-size:11px;font-weight:800;box-shadow:0 2px 8px rgba(0,0,0,.5)}
-.invwarn{margin-top:12px;padding:9px 12px;border-radius:11px;background:rgba(255,180,84,.12);border:1px solid rgba(255,180,84,.45);color:var(--warn);font-size:13px;line-height:1.4;display:flex;gap:9px;align-items:flex-start}
-.invwarn .ic{flex:none;font-weight:800}
-.invwarn b{color:#ffd9a3}
 .op.tn{background:rgba(61,220,151,.18);color:#6ff0b6;box-shadow:inset 0 0 0 1px rgba(61,220,151,.45)}
 .banner{border-radius:12px;padding:11px 13px;margin:0 0 14px;display:flex;flex-direction:column;gap:3px}
 .banner b{font-size:14px}
@@ -1384,13 +1381,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       ? `<div class="lbl"><span>Condition</span><span>Alt + 1–5</span></div><div class="chips">${L.CONDS.map(([code, full], i) => {
           const r = s.rows.find((x) => x.finish === s.finish && x.cond === code);
           const have = r && r.qty > 0 ? r.qty : 0;
-          // ⚠ when a better grade is priced under a worse grade's cheapest listing: the price you're entering, or what you list now
-          const chipPrice = code === s.cond ? parseFloat(s.price) : have ? r.price : 0;
-          const bad = r && inversions(s.finish, code, chipPrice);
-          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}${have ? ' have-it' : ''}${bad && bad.length ? ' inv' : ''}" data-cond="${code}" title="${full}${have ? ' · you list ×' + have : ''}${bad && bad.length ? ' · priced below the lowest ' + bad.map((b) => b.cond).join(' / ') : ''}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark([r]) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}${have ? ` · <b class="hv">×${have}</b>` : ''}</small></div>`;
+          return `<div class="chip ${code === s.cond ? 'on' : ''} ${r ? '' : 'off'}${have ? ' have-it' : ''}" data-cond="${code}" title="${full}${have ? ' · you list ×' + have : ''}"><span class="k">${i + 1}</span><b>${code}</b>${r ? qMark([r]) : ''}<small>${r && r.market ? '$' + L.fmt(r.market) : '—'}${have ? ` · <b class="hv">×${have}</b>` : ''}</small></div>`;
         }).join('')}</div>`
       : '';
-    el.innerHTML = `${ownBannerHTML(s.rows)}${head.replace('%OWN%', '')}
+    el.innerHTML = `<div class="fit" id="fit">${ownBannerHTML(s.rows)}${head.replace('%OWN%', '')}
       ${haveBoxHTML(s.rows)}
       ${finChips}${condChips}
       <div class="lbl"><span>Quantity & price</span></div>
@@ -1405,46 +1399,33 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
         <span class="pill${s.priceSrc === 'last' ? ' on' : ''}" data-src="last" data-set="${row.last ?? ''}">Last sold <b>$${L.fmt(row.last)}</b></span>
       </div>
       <div class="qhint" id="qhint"></div>
-      <div class="invwarn" id="invwarn" hidden></div>
       <div class="warnline" id="warn"></div>
       <button class="add" id="addbtn" type="button">Save quantity &amp; price<kbd>Enter</kbd></button>
-      <div class="keys"><span><kbd>Tab</kbd> qty ↔ price</span><span><kbd>Alt+M</kbd> market</span><span><kbd>Alt+L</kbd> lowest</span><span><kbd>Esc</kbd> back to search</span></div>`;
+      <div class="keys"><span><kbd>Tab</kbd> qty ↔ price</span><span><kbd>Alt+M</kbd> market</span><span><kbd>Alt+L</kbd> lowest</span><span><kbd>Esc</kbd> back to search</span></div></div>`;
     updateQtyHint();
-    updateInversion();
+    fitEntry();
     if (focusId) {
       const f = $(focusId);
       if (f) { f.focus(); f.select(); }
     }
   }
 
-  /** Worse grades (same finish) whose cheapest listing is above `price`: a better condition shouldn't cost less than that. */
-  function inversions(finish, cond, price) {
-    const s = state.sel;
-    if (!s || !s.rows || !(price > 0)) return [];
-    const order = L.CONDS.map((c) => c[0]);
-    const at = order.indexOf(cond);
-    if (at < 0) return [];
-    return s.rows
-      .filter((r) => r.finish === finish && order.indexOf(r.cond) > at && r.low > 0 && price < r.low - 0.004)
-      .sort((a, b) => order.indexOf(a.cond) - order.indexOf(b.cond))
-      .map((r) => ({ cond: r.cond, name: (L.CONDS.find((c) => c[0] === r.cond) || [])[1] || r.cond, low: r.low }));
+  /** Scale the card panel down just enough that the card, its conditions and the save button all fit without scrolling. */
+  const FIT_MIN = 0.62; // below this it scrolls instead, so the text stays readable
+  function fitEntry() {
+    const el = $('entry'), fit = $('fit');
+    if (!el || !fit || !el.clientHeight) return;
+    fit.style.zoom = '';
+    const cs = getComputedStyle(el);
+    const avail = el.clientHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0);
+    const need = fit.offsetHeight;
+    const z = need > avail ? Math.max(FIT_MIN, avail / need) : 1;
+    if (z < 1) fit.style.zoom = z.toFixed(3);
+    state.fitZoom = z;
   }
-  /** The alert under the price box (and the ⚠ on the condition chip) follows the price as you type or scroll it. */
-  function updateInversion() {
-    const s = state.sel;
-    if (!s || s.loading || s.error) return;
-    const box = $('invwarn'); if (!box) return;
-    const price = parseFloat(s.price);
-    const bad = inversions(s.finish, s.cond, price);
-    box.hidden = !bad.length;
-    if (bad.length) {
-      // name the grade right under this one, then how many more are also above the price
-      const list = `${esc(bad[0].name)} (<b>$${L.fmt(bad[0].low)}</b>)${bad.length > 1 ? ` and ${bad.length - 1} lower grade${bad.length > 2 ? 's' : ''}` : ''}`;
-      box.innerHTML = `<span class="ic">⚠</span><span><b>$${price.toFixed(2)}</b> is below the lowest ${list}. A better condition usually costs at least as much as the grade under it.</span>`;
-    } else box.innerHTML = '';
-    const chip = $('entry').querySelector(`.chip[data-cond="${s.cond}"]`);
-    if (chip) chip.classList.toggle('inv', bad.length > 0);
-  }
+  let fitRaf = 0;
+  const fitSoon = () => { if (!fitRaf) fitRaf = requestAnimationFrame(() => { fitRaf = 0; fitEntry(); }); };
+  window.addEventListener('resize', () => { if (state.open) fitSoon(); }, { passive: true });
 
   /** "+1" / "-1" in the quantity box means one more / one fewer than you list now; otherwise it's the exact quantity. */
   function wantedQty(raw, have) {
@@ -1460,9 +1441,10 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     h.innerHTML = have > 0
       ? `You list <b>×${have}</b> now${r.price ? ' at $' + L.fmt(r.price) : ''}. Saving makes it <b>×${q >= 1 ? q : '?'}</b>. <span style="opacity:.65">Type +1 to add one more.</span>`
       : '';
+    fitSoon(); // the hint line can add a row
   }
 
-  function warn(msg) { const w = $('warn'); if (w) w.textContent = msg || ''; }
+  function warn(msg) { const w = $('warn'); if (w) w.textContent = msg || ''; fitSoon(); }
   function flash(id) {
     const f = $(id === 'qty' ? 'fq' : 'fp');
     if (!f) return;
@@ -1585,6 +1567,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     $('launcher').style.display = 'none';
     $('launcher2').style.display = 'none';
     host.style.pointerEvents = 'auto';
+    fitSoon();
     document.documentElement.dataset.tqaPrev = document.documentElement.style.overflow || '';
     document.documentElement.style.overflow = 'hidden';
     // Stop the portal underneath from painting at all while we're on top (it's a heavy page).
@@ -1705,7 +1688,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
       e.target.value = s.qty;
       updateQtyHint();
     }
-    if (e.target.id === 'price') { s.price = e.target.value; s.priceSrc = 'manual'; s.outlierOK = false; warn(''); updateInversion(); }
+    if (e.target.id === 'price') { s.price = e.target.value; s.priceSrc = 'manual'; s.outlierOK = false; warn(''); }
   });
   // Hover the qty or price box and use the mouse wheel: up = more, down = less. Qty steps 1; price steps 1¢ (Shift: 10¢).
   let wheelAcc = 0, wheelT;
@@ -1858,6 +1841,7 @@ kbd{font:600 11px ui-monospace,Consolas,monospace;color:var(--mute);background:r
     shell.dataset.host = IS_STORE ? 'store' : 'www';
     root.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
     root.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', (b.dataset.mode === 'buyer') === (t === 'buy')));
+    fitSoon(); // the card panel can only be measured while it's showing
   }
   function showTab(t) {
     if (t === 'inv') inv.onShow(); else if (t === 'buy') buy.onShow(); else $('q').focus();

@@ -71,6 +71,10 @@
 .bvr{height:46px;border-bottom:1px solid rgba(255,255,255,.04);content-visibility:auto;contain-intrinsic-size:auto 46px}
 .bvr:hover{background:rgba(255,255,255,.03)}
 .bvr.best{background:linear-gradient(90deg,rgba(61,220,151,.14),transparent 60%);box-shadow:inset 3px 0 0 #3ddc97}
+.bvr.under{background:linear-gradient(270deg,rgba(255,180,84,.17),transparent 60%);box-shadow:inset -3px 0 0 #ffb454}
+.bvr.best.under{background:linear-gradient(90deg,rgba(61,220,151,.14),transparent 45%),linear-gradient(270deg,rgba(255,180,84,.17),transparent 45%);box-shadow:inset 3px 0 0 #3ddc97,inset -3px 0 0 #ffb454}
+.bvm .c.under{box-shadow:0 0 0 1px rgba(255,180,84,.55),0 0 14px rgba(255,180,84,.35)}
+.bv-sum .ul{color:var(--warn);font-weight:700}
 .bvr .num{text-align:right;font-variant-numeric:tabular-nums}
 .bvr .tot{font-weight:800;font-variant-numeric:tabular-nums;text-align:right}
 .bvr .sl{min-width:0}
@@ -351,6 +355,17 @@
     }
 
     // With a price-only sort the grid ranks and shows the price alone (no shipping), so it matches the list under it.
+    /** Priced under the cheapest listing of the condition below it (same type)? Compared with the nearest worse
+     *  condition that has any listing. Returns {cond, val} for that worse condition, or null. */
+    function underBelow(printing, cond, val) {
+      const i = COND.findIndex((c) => c[0] === cond);
+      if (i < 0) return null;
+      for (let j = i + 1; j < COND.length; j++) {
+        const c = B.matrix.get(printing + '|' + COND[j][0]);
+        if (c && c.best) { const w = cellVal(c.best); return val < w - 0.004 ? { cond: COND[j][0], val: w } : null; }
+      }
+      return null;
+    }
     const priceOnly = () => B.sort === 'priceAsc' || B.sort === 'priceDesc';
     const cellVal = (b) => (B.mxPriceOnly ? b.price : b.total);
     function reloadMatrix() {
@@ -382,7 +397,7 @@
         }
       };
       await Promise.all([worker(), worker(), worker(), worker()]);
-      if (ftok === B.facTok) renderMatrix();
+      if (ftok === B.facTok) { renderMatrix(); renderTable(); } // rows compare against the grid, so redraw them once it is complete
     }
     let mT = 0;
     const scheduleMatrix = () => { if (mT) return; mT = setTimeout(() => { mT = 0; renderMatrix(); }, 90); };
@@ -484,9 +499,10 @@
         for (const [full] of COND) {
           const k = pr + '|' + full, c = B.matrix.get(k);
           const sel = B.f.printings.has(pr) && B.f.conds.has(full) && B.f.printings.size === 1 && B.f.conds.size === 1;
+          const under = c && c.best ? underBelow(pr, full, cellVal(c.best)) : null;
           if (!c) h += '<div class="c ld"></div>';
           else if (!c.best) h += '<div class="c none"><b>–</b><small>none</small></div>';
-          else h += `<button type="button" class="c${k === bestKey ? ' best' : cellVal(c.best) === colBest[full] ? ' cb' : ''}${sel ? ' sel' : ''}" data-p="${esc(pr)}" data-c="${esc(full)}" title="${esc(c.best.seller)} · ${c.count} listing${c.count > 1 ? 's' : ''}${B.mxPriceOnly ? ' · shipping not included' : ''}"><b>${money(cellVal(c.best))}</b><small>${k === bestKey ? '★ cheapest · ' : ''}${c.count} listed</small></button>`;
+          else h += `<button type="button" class="c${k === bestKey ? ' best' : cellVal(c.best) === colBest[full] ? ' cb' : ''}${sel ? ' sel' : ''}${under ? ' under' : ''}" data-p="${esc(pr)}" data-c="${esc(full)}" title="${esc(c.best.seller)} · ${c.count} listing${c.count > 1 ? 's' : ''}${B.mxPriceOnly ? ' · shipping not included' : ''}${under ? ` · cheaper than the cheapest ${under.cond} ($${under.val.toFixed(2)})` : ''}"><b>${money(cellVal(c.best))}</b><small>${k === bestKey ? '★ cheapest · ' : ''}${c.count} listed</small></button>`;
         }
       }
       el.innerHTML = h + '</div>';
@@ -510,9 +526,11 @@
 
     const viewRows = () => L.sortListings(B.rows, B.sort);
 
+    const rowUnder = (r) => underBelow(r.printing, r.cond, B.mxPriceOnly ? r.price : r.total);
     function rowHTML(r, best) {
       const link = pageUrl(B.sel, { lang: r.lang, cond: r.cond, printing: r.printing });
-      return `<div class="bvr${best ? ' best' : ''}">
+      const under = rowUnder(r);
+      return `<div class="bvr${best ? ' best' : ''}${under ? ' under' : ''}"${under ? ` title="Priced under the cheapest ${esc(under.cond)} listing ($${under.val.toFixed(2)})"` : ''}>
         <span>${badge(r.printing)}</span><b>${esc(L.COND_SHORT[r.cond] || r.cond || '')}</b><span class="num">×${r.qty}</span>
         <span class="num">${money(r.price)}</span><span class="num" style="color:var(--mute)">+${money(r.ship)}</span><span class="tot">${money(r.total)}</span>
         <div class="sl"><div class="n">${esc(r.seller)}</div><div class="m">${r.rating ? r.rating + '%' : '–'} · ${r.sales.toLocaleString('en-US')} sales${r.where ? ' · ' + esc(r.where) : ''}</div></div>
@@ -527,7 +545,7 @@
       const shown = rows.length;
       sum.innerHTML = B.loadingRows && !shown
         ? 'Loading listings…'
-        : `<span><b>${B.total.toLocaleString('en-US')}</b> listing${B.total === 1 ? '' : 's'} match</span>${shown < B.total ? `<span>· showing ${shown}${B.sort === 'total' && !B.balanced ? ', the cheapest' : B.balanced ? ' (the cheapest of each type)' : ''}</span>` : ''}${B.loadingRows ? '<span>· loading more…</span>' : ''}${B.rowErr ? `<span class="e" style="color:var(--err)">${esc(B.rowErr)}</span>` : ''}`;
+        : `<span><b>${B.total.toLocaleString('en-US')}</b> listing${B.total === 1 ? '' : 's'} match</span>${shown < B.total ? `<span>· showing ${shown}${B.sort === 'total' && !B.balanced ? ', the cheapest' : B.balanced ? ' (the cheapest of each type)' : ''}</span>` : ''}${rows.some(rowUnder) ? `<span class="ul">· ${rows.filter(rowUnder).length} priced under the grade below them</span>` : ''}${B.loadingRows ? '<span>· loading more…</span>' : ''}${B.rowErr ? `<span class="e" style="color:var(--err)">${esc(B.rowErr)}</span>` : ''}`;
       if (!shown) { tb.innerHTML = B.loadingRows ? '<div class="sk" style="height:180px;margin:8px"></div>' : `<div class="bv-empty"><div><b>No listings match</b>Loosen a filter.</div></div>`; return; }
       const rv = (r) => (priceOnly() ? r.price : r.total); // the highlighted row follows the sort: price alone, or price + shipping
       const bestTotal = Math.min(...rows.map(rv));
